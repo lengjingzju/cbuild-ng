@@ -4291,7 +4291,7 @@ inherit weakdep
 - 将 pkg 的 `Kconfig` / `featurecfg` 配置移动到 build-pkg 挂载
     - 这样配置只要定义一份（也只能定义一份），源码编译包还是预编译包都可以使用
 - 将 pkg 的条件依赖 `ideps` 同步到 prebuild-pkg（原因是条件是配置中定义）
-    - 这样 prebuild-pkg 的依赖写法可以去掉 `versioncfg` `featurecfg` `dep@@cond`，其他类型的依赖和 pkg 保持一致即可
+    - 这样 prebuild-pkg 的依赖写法可以去掉 `versioncfg` `compilecfg` `featurecfg` `dep@@cond`，其他类型的依赖和 pkg 保持一致即可
 - 如果 `Other_Infos` 中声明了 `syncdep` 特殊属性，此时会将 pkg 的所有类型的依赖同步到 prebuild-pkg
     - 这样 prebuild-pkg 的所有依赖都可以不写，直接使用 `pkg` 的
 - 将工程中设计到的相关实依赖 `prebuild-pkg` `pkg` 都改成 `build-pkg`，这样依赖他的包就不用使用或 `|` 规则了
@@ -4391,21 +4391,31 @@ $(PATCH_PACKAGE)-unpatch-%-all:
 | `unselect` | 该包默认不选中（生成 `default n`）；不写则默认选中 |
 | `nokconfig` | 该包不含 Kconfig 配置。同目录只有一个包时无需设置；同目录有多个包时，若其他包也有配置，可把配置文件命名为 `<包名>.<配置后缀>` 来区分，否则需要设置本记号 |
 | `kconfig` | 多个包共享同一份 Kconfig，典型用法是同一软件的 cross 包与 native 包共享 |
-| `versioncfg` | 自动生成版本相关的五个 Kconfig 条目 |
+| `versioncfg` | 自动生成版本相关的3个 Kconfig 条目 |
+| `compilecfg` | 自动生成构建相关的4个 Kconfig 条目 |
 | `featurecfg` | 自动解析 Makefile 中的 `$(eval $(call ft-config,CONFIG_` 语句，添加条件依赖变量 `depname@@condition` 并生成对应的 Kconfig 条目 |
 
-`versioncfg` 生成的五个配置项是 `CONFIG_<PKG>_VERSION`、`CONFIG_<PKG>_BRANCH`、`CONFIG_<PKG>_CHECKSUM`、`CONFIG_<PKG>_BUILDFLAG`、`CONFIG_<PKG>_NATIVE_BUILDFLAG`，其中 `<PKG>` 是包名去掉 `prebuild-` 前缀与 `-native` 后缀并转大写。实际效果可以在配置文件里看到：
+下面 `<PKG>` 是包名去掉 `prebuild-` 前缀与 `-native` 后缀并转大写，生成的配置项如下：
+
+- `versioncfg` 生成的3个配置项是 `CONFIG_<PKG>_VERSION`、`CONFIG_<PKG>_BRANCH`、`CONFIG_<PKG>_CHECKSUM`
+- `compilecfg` 生成的4个配置项是 `CONFIG_<PKG>_BUILDFLAG`、`CONFIG_<PKG>_NATIVE_BUILDFLAG`、`CONFIG_<PKG>_PREBUILD`、`CONFIG_<PKG>_NATIVE_PREBUILD`
+
+解析到这两个关键字后，`gen_build_chain.py` 在包的配置项里加 `select <包名>_AUTOCFG`，并在 Kconfig 末尾生成一个 `AUTOCONFIG` 分组：`<包名>_AUTOCFG` 是一个 `menuconfig`，其下条目是两个关键字启用分组的并集。同一 `prebuild` / `srcbuild` 候选组里任意一项声明了某个关键字，该分组就对同 `<PKG>` 的所有项生效，因此菜单只生成一份。两个 bool 项由包自己的 Makefile 通过 `-include .config` 读取，用于在单个包内选择预编译产物还是源码编译，是独立于 `#VDEPS(prebuild)` choice 机制的另一种预编译/源码编译模式；生成器只负责生成配置项，不解释其取值。
+
+实际效果可以在配置文件里看到：
 
 ```
-CONFIG_LJSON_VERCFG=y
-CONFIG_LJSON_VERSION="5.0.6"
+CONFIG_LJSON_AUTOCFG=y
+CONFIG_LJSON_VERSION="5.0.7"
 CONFIG_LJSON_BRANCH=""
-CONFIG_LJSON_CHECKSUM="d2f329c504e01f44e3c2b127db25e8440d4bb5e7"
+CONFIG_LJSON_CHECKSUM="bff77497e7306c25f5e28717081ab9644d41d7fe"
 CONFIG_LJSON_BUILDFLAG=""
 CONFIG_LJSON_NATIVE_BUILDFLAG=""
+# CONFIG_LJSON_PREBUILD is not set
+# CONFIG_LJSON_NATIVE_PREBUILD is not set
 ```
 
-这让「同一个包的不同版本」成为配置菜单里可切换的选项，而不是需要改代码的常量。
+这让「同一个包的不同版本」与「自定义编译选项」都成为配置菜单里可切换的选项，而不是需要改代码的常量；两个 `PREBUILD` bool 项则把另一种预编译/源码编译模式的选择权也留在同一份 `.config` 里。
 
 #### 6.1.4.3 符号记号
 
@@ -4754,6 +4764,7 @@ rankdir=LR
 | `nokconfig` | 不为本包生成 Kconfig 条目 |
 | `kconfig` | 表示多个包共享相同的 Kconfig，一般是同一个软件的交叉编译包和本地编译包共享 |
 | `versioncfg` | 本包版本由配置菜单切换 |
+| `compilecfg` | 本包编译选项由配置菜单切换 |
 | `featurecfg` | 处理 `ft-config` 的条件依赖与选项 |
 | `unselect` / `selected` | 菜单中默认不选中 / 默认选中 |
 
@@ -5087,30 +5098,47 @@ source "/.../examples/test-cbuild/test-conf/mk.kconf"
 endif
 ```
 
-`versioncfg` 记号生成的版本配置项集中在菜单末尾的一个 `VERSION` 分组里：
+`versioncfg` 和 `compilecfg` 记号生成的配置项集中在 Kconfig 末尾的一个 `AUTOCONFIG` 分组里。下例是同时声明两个关键字的包（菜单中其他包的条目已省略），只声明其中一个时只出现对应分组：
 
 ```
-menu "VERSION"
-menuconfig JCORE_VERCFG
-	bool "jcore"
+menu "AUTOCONFIG"
+
+menuconfig LJSON_AUTOCFG
+	bool "ljson"
 	default n
-if JCORE_VERCFG
-config JCORE_VERSION
+
+if LJSON_AUTOCFG
+
+config LJSON_VERSION
 	string "Version"
 	default ""
-config JCORE_BRANCH
+
+config LJSON_BRANCH
 	string "Branch"
 	default ""
-config JCORE_CHECKSUM
+
+config LJSON_CHECKSUM
 	string "Checksum (md5/tag/revision)"
 	default ""
-config JCORE_BUILDFLAG
+
+config LJSON_BUILDFLAG
 	string "BuildFlag"
 	default ""
-config JCORE_NATIVE_BUILDFLAG
+
+config LJSON_NATIVE_BUILDFLAG
 	string "BuildFlag (native)"
 	default ""
+
+config LJSON_PREBUILD
+	bool "Prebuild"
+	default n
+
+config LJSON_NATIVE_PREBUILD
+	bool "Prebuild (native)"
+	default n
+
 endif
+
 endmenu
 ```
 
@@ -7083,12 +7111,12 @@ DEP_CONFIG      ?= $(if $(dep_config),-DCMAKE_PREFIX_PATH="$(dep_config)")
 
 `CACHE_DEPENDS` 留空同样是因为 openssl 是实依赖；openssl 重编后 libhv 必须重链。倘若把这里改成 `none`，openssl 升级而 libhv 命中旧缓存，产出的二进制仍链着旧 soname，问题要到目标板运行时才暴露。
 
-### 7.10.5 ljson：`versioncfg` 把版本选择做成菜单项
+### 7.10.5 ljson：`versioncfg` / `compilecfg` 把版本与编译选择做成菜单项
 
 `ljson` 用 IMake 编译，但它最值得看的是源码获取方式：
 
 ```makefile
-#DEPS(mk.deps) ljson(native psysroot): unselect versioncfg
+#DEPS(mk.deps) ljson(native psysroot): unselect versioncfg compilecfg
 
 -include $(ENV_CFG_ROOT)/.config
 include $(ENV_MAKE_DIR)/inc.env.mk
@@ -7103,20 +7131,17 @@ CACHE_DEPENDS    = none
 COMPILE_TOOL     = imake
 ```
 
-`versioncfg` 是依赖列表里的一个关键字。解析到它之后，`gen_build_chain.py` 在包的配置项里加 `select <包名>_VERCFG`，并在 Kconfig 末尾生成一组版本配置菜单：`<包名>_VERCFG` 是一个 `menuconfig`，其下有五个字符串项：
-- `CONFIG_<包名>_VERSION`   : 版本字符串配置
-- `CONFIG_<包名>_BRANCH`    : git分支字符串配置
-- `CONFIG_<包名>_CHECKSUM`  : 校验字符串配置，可以是 revision(git、svn)、tag (git)、md5 (tar、zip)
-- `CONFIG_<包名>_BUILDFLAG` : 自定义配置或编译选项字符串配置
-- `CONFIG_<包名>_NATIVE_BUILDFLAG` : 自定义配置或编译选项字符串配置（native）
+`versioncfg` 和 `compilecfg` 是依赖列表里的2个关键字。解析到这2个关键字之后，`gen_build_chain.py` 在包的配置项里加 `select <包名>_AUTOCFG`，并在 Kconfig 末尾生成一个 `AUTOCONFIG` 分组：`<包名>_AUTOCFG` 是一个 `menuconfig`，其下条目是两个关键字启用分组的并集：
+- `versioncfg` 组：`CONFIG_<包名>_VERSION`（版本字符串）、`CONFIG_<包名>_BRANCH`（git 分支字符串）、`CONFIG_<包名>_CHECKSUM`（校验字符串，可以是 revision(git、svn)、tag (git)、md5 (tar、zip)）
+- `compilecfg` 组：`CONFIG_<包名>_BUILDFLAG` 与 `CONFIG_<包名>_NATIVE_BUILDFLAG`（自定义配置或编译选项字符串，交叉编译与本地编译各一份），以及 `CONFIG_<包名>_PREBUILD`、`CONFIG_<包名>_NATIVE_PREBUILD`（两个 bool 项，供包 Makefile 在单个包内选择预编译产物还是源码编译，是独立于 `#VDEPS(prebuild)` choice 机制的另一种预编译/源码编译模式）
 
-于是「用哪个版本」不再靠改 Makefile 里的 `VERSION =`，而是在 `make menuconfig` 里填。包 Makefile 用 `-include .config` 把这些值读成 Make 变量：`ljson` 把 `VERSION` 与 `CHECKSUM` 分别喂给 `VERSION` 与 `SRC_REV`，`BUILDFLAG` / `NATIVE_BUILDFLAG` 供自定义配置或编译选项使用。
+于是「用哪个版本」不再靠改 Makefile 里的 `VERSION =`，而是在 `make menuconfig` 里填。包 Makefile 用 `-include .config` 把这些值读成 Make 变量：`ljson` 把 `VERSION` 与 `CHECKSUM` 分别喂给 `VERSION` 与 `SRC_REV`，`BUILDFLAG` / `NATIVE_BUILDFLAG` 供自定义配置或编译选项使用，`PREBUILD` / `NATIVE_PREBUILD` 供上述另一种预编译/源码编译模式使用。`gen_build_chain.py` 只生成 Kconfig 条目，不消费这两个 bool，取值怎么用由包 Makefile / `inc.rule.mk` 决定。
 
 Git 获取连带改变源码存放位置。`inc.rule.mk` 对 `git`/`svn` 默认 `SRC_SHARED ?= y`，因此 `SRC_PATH` 指向共享下载目录而不是每个包的 `WORKDIR`；`SRC_URLS` 会拼上 `;rev=<修订>`，`fetch_package.sh` 据此 checkout 到指定提交，多个包或多次构建共享同一份仓库。`COMPILE_TOOL = imake` 让模板把 `MAKE_FLAGS` 设为 `-C $(SRC_PATH) $(REL_CONFIG)`，调用该仓库自带的 Makefile——那个仓库用的是 IMake 模板，所以能直接接上。
 
 `CACHE_DEPENDS = none` 在这里是对的：ljson 没有任何依赖包，跳过自动依赖分析能省一次扫描。但 `none` 不等于「版本变了也不重编」：`process_cache.sh` 的 `-v $(VERSION)` 把版本放进缓存文件名，而 `SRC_REV` 非空时 `inc.rule.mk` 会把它追加进 `CACHE_APPENDS`（与 `SRC_MD5`、`SRC_TAG` 同一处理），改了修订号照样命中不了旧缓存。真正被 `none` 关掉的只有「按依赖链算校验」这一段。
 
-易错点在 `-include .config` 与 `$(shell echo $(CONFIG_...))` 的组合：配置里若没填版本，`VERSION` 会是空串，缓存文件名和下载地址都跟着变空。所以 `versioncfg` 包通常要么在 `def_config` 里预置一组值，要么在首次构建前用菜单填好，不能指望「空着让脚本猜」。
+易错点在 `-include .config` 与 `$(shell echo $(CONFIG_...))` 的组合：配置里若没填版本，`VERSION` 会是空串，缓存文件名和下载地址都跟着变空。所以带 `versioncfg` 的包通常要么在 `def_config` 里预置一组值，要么在首次构建前用菜单填好，不能指望「空着让脚本猜」。
 
 ### 7.10.6 lz4：沿用上游 Makefile，以及让 pkg-config 文件可重定位
 

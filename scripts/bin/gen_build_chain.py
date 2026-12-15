@@ -53,7 +53,7 @@ class Deps:
         self.VirtualList = []
         self.FinallySet = set()
         self.BreakSet = set()
-        self.VerCfgSet = set()
+        self.AutoCfgDict = {}
         self.PrebuildSet = set()
         self.PrebuildDict = {}
 
@@ -89,6 +89,7 @@ class Deps:
         item['select'] = []
         item['imply'] = []
         item['versioncfg'] = False # Kconfig configuration version
+        item['compilecfg'] = False # Kconfig configuration build flags
         item['featurecfg'] = False # Kconfig configuration feature
         item['features'] = []      # Kconfig configuration feature
         item['default'] = True
@@ -158,7 +159,7 @@ class Deps:
                     wdeps = 'vwdeps'
 
                 if dep == 'kconfig':
-                    if item['conf'] not in self.KconfigDict.keys():
+                    if item['conf'] not in self.KconfigDict:
                         self.KconfigDict[item['conf']] = []
                     self.KconfigDict[item['conf']].append(item['target'])
                     item['conftype'] = 'kconfig'
@@ -167,7 +168,18 @@ class Deps:
                     item['conftype'] = 'nokconfig'
                 elif dep == 'versioncfg':
                     item['versioncfg'] = True
-                    self.VerCfgSet.add(remove_prefix(remove_suffix(item['target'], '-native'), 'prebuild-'))
+                    raw_target = remove_prefix(remove_suffix(item['target'], '-native'), 'prebuild-')
+                    if raw_target not in self.AutoCfgDict:
+                        self.AutoCfgDict[raw_target] = 1
+                    else:
+                        self.AutoCfgDict[raw_target] |= 1
+                elif dep == 'compilecfg':
+                    item['compilecfg'] = True
+                    raw_target = remove_prefix(remove_suffix(item['target'], '-native'), 'prebuild-')
+                    if raw_target not in self.AutoCfgDict:
+                        self.AutoCfgDict[raw_target] = 2
+                    else:
+                        self.AutoCfgDict[raw_target] |= 2
                 elif dep == 'featurecfg':
                     item['featurecfg'] = True
 
@@ -785,7 +797,7 @@ class Deps:
                         ret = self.RegexDict['PACKAGE'].match(per_line)
                         if ret:
                             package = ret.groups()[0].strip('"').strip()
-                            if package not in self.InfoDict.keys():
+                            if package not in self.InfoDict:
                                 self.InfoDict[package] = {}
                                 self.InfoDict[package]['NAME'] = package
                             continue
@@ -993,12 +1005,12 @@ class Deps:
                 items.append(nitem)
 
             if ItemDict:
-                keys = [t for t in ItemDict.keys()]
+                keys = [t for t in ItemDict]
                 keys.sort()
                 for key in keys:
                     self.__add_item_to_list(ItemDict[key], refs)
             if items:
-                if package and 'HOMEPAGE' not in self.InfoDict[package].keys():
+                if package and 'HOMEPAGE' not in self.InfoDict[package]:
                     location = items[0]['src'] if items[0]['src'] else items[0]['mpath']
                     ENV_TOP_DIR = os.getenv('ENV_TOP_DIR')
                     if location.startswith(ENV_TOP_DIR):
@@ -1067,7 +1079,7 @@ class Deps:
                     ret = self.RegexDict['EXTERNALSRC'].match(per_line)
                     if ret:
                         src = ret.groups()[0]
-                        for key in self.VarDict.keys():
+                        for key in self.VarDict:
                             var = '${%s}' % (key)
                             if var in src:
                                 src = src.replace(var, self.VarDict[key])
@@ -1122,9 +1134,13 @@ class Deps:
 
     def override_item_vercfg(self, item_list):
         for item in item_list:
-            if not item['versioncfg'] and remove_prefix(remove_suffix(item['target'], \
-                '-native'), 'prebuild-') in self.VerCfgSet:
-                item['versioncfg'] = True
+            if not item['versioncfg'] or not item['compilecfg']:
+                raw_target = remove_prefix(remove_suffix(item['target'], '-native'), 'prebuild-')
+                if raw_target in self.AutoCfgDict:
+                    if self.AutoCfgDict[raw_target] & 1:
+                        item['versioncfg'] = True
+                    if self.AutoCfgDict[raw_target] & 2:
+                        item['compilecfg'] = True
             if item['member']:
                 self.override_item_vercfg(item['member'])
 
@@ -1525,8 +1541,8 @@ class Deps:
         if deps:
             fp.write('\tdepends on %s\n' % (' && '.join(deps)))
 
-        if item['versioncfg']:
-            fp.write('\tselect %s%s_VERCFG\n' % (config_prepend, escape_toupper(package)))
+        if item['versioncfg'] or item['compilecfg']:
+            fp.write('\tselect %s%s_AUTOCFG\n' % (config_prepend, escape_toupper(package)))
         if item['select']:
             for t in item['select']:
                 fp.write('\tselect %s%s\n' % (config_prepend, escape_toupper(t)))
@@ -1535,7 +1551,7 @@ class Deps:
                 fp.write('\timply %s%s\n' % (config_prepend, escape_toupper(t)))
 
 
-        if package in self.InfoDict.keys():
+        if package in self.InfoDict:
             package_keys = self.InfoDict[package].keys()
             fp.write('\thelp\n')
             fp.write('\tName        : %s\n' % (self.InfoDict[package]['NAME']))
@@ -1652,43 +1668,52 @@ class Deps:
 
 
     def gen_kconfig_version(self, fp):
-        if not self.VerCfgSet:
+        if not self.AutoCfgDict:
             return
-        fp.write('menu "VERSION"\n\n')
+        fp.write('menu "AUTOCONFIG"\n\n')
 
         config_prepend = ''
         if self.prepend_flag:
             config_prepend = 'CONFIG_'
-        VerCfgList = sorted(self.VerCfgSet)
 
-        for package in VerCfgList:
+        for package, flag in self.AutoCfgDict.items():
             target = '%s%s' % (config_prepend, escape_toupper(package))
 
-            fp.write('menuconfig %s_VERCFG\n' % (target))
+            fp.write('menuconfig %s_AUTOCFG\n' % (target))
             fp.write('\tbool "%s"\n' % (package))
             fp.write('\tdefault n\n\n')
 
-            fp.write('if %s_VERCFG\n\n' % (target))
+            fp.write('if %s_AUTOCFG\n\n' % (target))
 
-            fp.write('config %s_VERSION\n' % (target))
-            fp.write('\tstring "Version"\n')
-            fp.write('\tdefault ""\n\n')
+            if flag & 1:
+                fp.write('config %s_VERSION\n' % (target))
+                fp.write('\tstring "Version"\n')
+                fp.write('\tdefault ""\n\n')
 
-            fp.write('config %s_BRANCH\n' % (target))
-            fp.write('\tstring "Branch"\n')
-            fp.write('\tdefault ""\n\n')
+                fp.write('config %s_BRANCH\n' % (target))
+                fp.write('\tstring "Branch"\n')
+                fp.write('\tdefault ""\n\n')
 
-            fp.write('config %s_CHECKSUM\n' % (target))
-            fp.write('\tstring "Checksum (md5/tag/revision)"\n')
-            fp.write('\tdefault ""\n\n')
+                fp.write('config %s_CHECKSUM\n' % (target))
+                fp.write('\tstring "Checksum (md5/tag/revision)"\n')
+                fp.write('\tdefault ""\n\n')
 
-            fp.write('config %s_BUILDFLAG\n' % (target))
-            fp.write('\tstring "BuildFlag"\n')
-            fp.write('\tdefault ""\n\n')
+            if flag & 2:
+                fp.write('config %s_BUILDFLAG\n' % (target))
+                fp.write('\tstring "BuildFlag"\n')
+                fp.write('\tdefault ""\n\n')
 
-            fp.write('config %s_NATIVE_BUILDFLAG\n' % (target))
-            fp.write('\tstring "BuildFlag (native)"\n')
-            fp.write('\tdefault ""\n\n')
+                fp.write('config %s_NATIVE_BUILDFLAG\n' % (target))
+                fp.write('\tstring "BuildFlag (native)"\n')
+                fp.write('\tdefault ""\n\n')
+
+                fp.write('config %s_PREBUILD\n' % (target))
+                fp.write('\tbool "Prebuild"\n')
+                fp.write('\tdefault n\n\n')
+
+                fp.write('config %s_NATIVE_PREBUILD\n' % (target))
+                fp.write('\tbool "Prebuild (native)"\n')
+                fp.write('\tdefault n\n\n')
 
             fp.write('endif\n\n')
         fp.write('endmenu\n\n')
@@ -2392,7 +2417,7 @@ def do_normal_analysis(args):
         print('ERROR: can not find any targets in %s in %s.' % (dep_name, ':'.join(search_dirs)))
         sys.exit(1)
 
-    if deps.VerCfgSet:
+    if deps.AutoCfgDict:
         deps.override_item_vercfg(deps.ItemList)
     if deps.PrebuildSet:
         deps.override_item_deps(deps.ItemList)
