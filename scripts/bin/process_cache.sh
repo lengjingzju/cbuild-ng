@@ -8,15 +8,17 @@
 
 usage() {
     echo "========================================"
-    echo -e "\033[34mUsage: '$0 -m method -r result -p package -v version -n -s srcfile -o outdir -i insdir -g grade -c checksum -d depends -a appends -u url -V verbose\033[0m"
+    echo -e "\033[34mUsage: '$0 -m method -r result -p package -v version -n -s srcfile -o outdir -i insdir -g grade -c checksum -d depends -a appends -u url -A artifact -V verbose\033[0m"
     echo -e "\033[34moptions:\033[0m"
-    echo -e "\033[34m-m method\033[0m       : Specify the method: check pull push force cache"
+    echo -e "\033[34m-m method\033[0m       : Specify the method: check pull push post setforce set1force unsetforce"
     echo                   "    check       : Check if cache is available, create result file if it is matched"
-    echo                   "                  Necessary options are '-m -p -o -i -g -r'; Optional options are '-s -c -d -u -v'"
+    echo                   "                  Necessary options are '-m -p -o -i -g -r'; Optional options are '-s -c -d -u -v -A'"
     echo                   "    pull        : Decompress the image package to outdir"
     echo                   "                  Necessary options are '-m -p -o -i -g'"
     echo                   "    push        : Compress the image dir in outdir to image package"
     echo                   "                  Necessary options are '-m -p -o -i -g'; Optional options are '-s -c -d -v'"
+    echo                   "    post        : Post the image package to the artifact repository"
+    echo                   "                  Necessary options are '-m -p -o -i -g -A'; Optional options are '-s -c -d -v'"
     echo                   "    setforce    : Set force build from source code"
     echo                   "                  Necessary options are '-m -p -o'"
     echo                   "    set1force   : Set force build from source code once"
@@ -39,6 +41,7 @@ usage() {
     echo -e "\033[34m-a appends\033[0m      : Specify the append strings"
     echo -e "\033[34m-u url\033[0m          : Specify the package download url, the format needs to be '[type]url'"
     echo                   "    For Example : '[tar]url', '[zip]url', '[git]url', '[svn]url'"
+    echo -e "\033[34m-A artifact\033[0m     : Specify the artifact mode"
     echo -e "\033[34m-V verbose\033[0m      : Specify the verbose mode, log file is outdir/package-cache.log"
     echo "========================================"
 }
@@ -63,9 +66,10 @@ checksum=
 depends=
 appends=
 url=
+artifact=
 verbose=1
 
-while getopts "m:r:p:v:ns:o:i:g:c:d:a:u:V:h" opt; do
+while getopts "m:r:p:v:ns:o:i:g:c:d:a:u:A:V:h" opt; do
     case $opt in
         m) method=$OPTARG;;
         r) matchfile=$OPTARG;;
@@ -80,6 +84,7 @@ while getopts "m:r:p:v:ns:o:i:g:c:d:a:u:V:h" opt; do
         d) depends=$OPTARG;;
         a) appends=$OPTARG;;
         u) url=$OPTARG;;
+        A) artifact=$OPTARG;;
         V) verbose=$OPTARG;;
         h) usage; exit 0;;
         *) echo -e "\033[31mERROR: invalid option: '-$opt'\033[0m"; usage; exit 1;;
@@ -145,6 +150,7 @@ echo_params() {
     wlog "depends  = ${depends}"
     wlog "appends  = ${appends}"
     wlog "url      = ${url}"
+    wlog "artifact = ${artifact}"
     wlog "verbose  = ${verbose}"
     wlog "============================================================"
 }
@@ -194,6 +200,11 @@ check_env() {
             ;;
         push)
             if [ -z "${package}" ] || [ -z "${outdir}" ] || [ -z "${insdir}" ] || [ -z "${grade}" ]; then
+                ret="fail"
+            fi
+            ;;
+        post)
+            if [ -z "${package}" ] || [ -z "${outdir}" ] || [ -z "${insdir}" ] || [ -z "${grade}" ] || [ -z "${artifact}" ]; then
                 ret="fail"
             fi
             ;;
@@ -469,6 +480,28 @@ del_cache() {
     fi
 }
 
+spider_ok() {
+    wget --spider -q "$1" >/dev/null 2>&1
+}
+
+fetch_cache() {
+    local url=$1
+    local tmp=${ENV_CACHE_DIR}/${cachefile}.downloading
+    rm -f "${tmp}"
+    if wget -q "${url}" -O "${tmp}" --no-check-certificate && tar -tzf "${tmp}" >/dev/null 2>&1; then
+        del_cache
+        rm -rf ${insdir} ${insdir}-flag
+        mkdir -p ${ENV_CACHE_DIR}
+        mv "${tmp}" "${ENV_CACHE_DIR}/${cachefile}"
+
+        echo -e "\033[32mwget ${url} to ${ENV_CACHE_DIR}/${cachefile}\033[0m"
+        wlog "INFO: fetchcmd: wget -q ${url} -O ${ENV_CACHE_DIR}/${cachefile} --no-check-certificate"
+        return 0
+    fi
+    rm -f "${tmp}"
+    return 1
+}
+
 check_cache() {
     get_checksum check
 
@@ -477,16 +510,22 @@ check_cache() {
         wlog "INFO: cachefile: ${cachefile}"
 
         mirror_url=${ENV_MIRROR_URL}/build-cache/${cachefile}
+        artifact_url=
+        if [ ! -z "${ENV_ARTIFACT_URL}" ] && [ ! -z "${artifact}" ]; then
+            if [ ! -z "${version}" ]; then
+                artifact_url=${ENV_ARTIFACT_URL}/${artifact}/${version}/${cachefile}
+            else
+                artifact_url=${ENV_ARTIFACT_URL}/${artifact}/dev/${cachefile}
+            fi
+        fi
+
         if [ -e "${ENV_CACHE_DIR}/${cachefile}" ]; then
             wlog "INFO: cachefile: MATCH"
             echo ${cachefile} > ${matchfile}
-        elif [ ! -z "${ENV_MIRROR_URL}" ] && [ "$(wget --spider -nv ${mirror_url} 2>&1 | grep -wc 200)" = "1" ]; then
-            del_cache
-            rm -rf ${insdir} ${insdir}-flag
-            mkdir -p ${ENV_CACHE_DIR}
-            wget -q ${mirror_url} -O ${ENV_CACHE_DIR}/${cachefile} --no-check-certificate || exit 1
-            echo -e "\033[32mwget ${mirror_url} to ${ENV_CACHE_DIR}/${cachefile}\033[0m"
-            wlog "INFO: fetchcmd: wget -q ${mirror_url} -O ${ENV_CACHE_DIR}/${cachefile} --no-check-certificate"
+        elif [ ! -z "${artifact_url}" ] && spider_ok "${artifact_url}" && fetch_cache "${artifact_url}"; then
+            wlog "INFO: cachefile: MATCH"
+            echo ${cachefile} > ${matchfile}
+        elif [ ! -z "${ENV_MIRROR_URL}" ] && spider_ok "${mirror_url}" && fetch_cache "${mirror_url}"; then
             wlog "INFO: cachefile: MATCH"
             echo ${cachefile} > ${matchfile}
         else
@@ -523,28 +562,94 @@ pull_cache() {
 
 push_cache() {
     if [ ! -d ${insdir} ]; then
-        wlog "EERROR: ${package}: install dir (${insdir}) isn't existed."
+        wlog "ERROR: ${package}: install dir (${insdir}) isn't existed."
         exit 1
     fi
 
     if [ ! -e ${checkfile} ]; then
         get_checksum
         wlog "INFO: push_cache: redo checksum"
+        if [ ! -e ${checkfile} ]; then
+            wlog "ERROR: ${package}: checksum file (${checkfile}) isn't existed."
+            exit 1
+        fi
     fi
-    if [ -e ${checkfile} ]; then
-        echo > ${insdir}-flag
-        cachefile=${cache_prefix}--${packname}--${version}--$(cat ${checkfile}).tar.gz
-        cd $(dirname ${insdir})
-        tar -zcf ${cachefile} $(basename ${insdir})
-        del_cache
-        mkdir -p ${ENV_CACHE_DIR}
-        mv ${cachefile} ${ENV_CACHE_DIR}
-        wlog "INFO: move ${cachefile} to ${ENV_CACHE_DIR}"
-        exit 0
-    else
-        wlog "ERROR: ${package}: checksum file (${checkfile}) isn't existed."
+
+    cachefile=${cache_prefix}--${packname}--${version}--$(cat ${checkfile}).tar.gz
+    wlog "INFO: cachefile: ${cachefile}"
+
+    echo > ${insdir}-flag
+    (cd $(dirname ${insdir}) && tar -zcf ${cachefile} $(basename ${insdir})) || exit 1
+    del_cache
+    mkdir -p ${ENV_CACHE_DIR}
+    mv $(dirname ${insdir})/${cachefile} ${ENV_CACHE_DIR} || exit 1
+    wlog "INFO: move ${cachefile} to ${ENV_CACHE_DIR}"
+}
+
+post_cache() {
+    if [ -z "${ENV_ARTIFACT_URL}" ] || [ -z "${artifact}" ]; then
+        wlog "ERROR: ${package}: ENV_ARTIFACT_URL or artifact_name are not specified."
         exit 1
     fi
+
+    if [ -e "${forcefile}" ]; then
+        wlog "ERROR: ${package}: artifact can not be posted due to force build."
+        exit 1
+    fi
+
+    if [ ! -e ${checkfile} ]; then
+        get_checksum
+        wlog "INFO: post_cache: redo checksum"
+        if [ ! -e ${checkfile} ]; then
+            wlog "ERROR: ${package}: checksum file (${checkfile}) isn't existed."
+            exit 1
+        fi
+    fi
+
+    cachefile=${cache_prefix}--${packname}--${version}--$(cat ${checkfile}).tar.gz
+    wlog "INFO: cachefile: ${cachefile}"
+
+    artifact_url=
+    if [ ! -z "${version}" ]; then
+        artifact_url=${ENV_ARTIFACT_URL}/${artifact}/${version}/${cachefile}
+    else
+        artifact_url=${ENV_ARTIFACT_URL}/${artifact}/dev/${cachefile}
+    fi
+
+    if [ "${ENV_FORCE_POST}" != "y" ]; then
+        if spider_ok "${artifact_url}"; then
+            wlog "INFO: post_cache: ${artifact_url} was already existed, ignore posting."
+            exit 0
+        fi
+    fi
+
+    artifact_path=${ENV_CACHE_DIR}/${cachefile}
+    if [ ! -e ${artifact_path} ]; then
+        if [ ! -d ${insdir} ]; then
+            wlog "ERROR: ${package}: install dir (${insdir}) isn't existed."
+            exit 1
+        fi
+        echo > ${insdir}-flag
+        (cd $(dirname ${insdir}) && tar -zcf ${cachefile} $(basename ${insdir})) || exit 1
+        del_cache
+        mkdir -p ${ENV_CACHE_DIR}
+        mv $(dirname ${insdir})/${cachefile} ${ENV_CACHE_DIR} || exit 1
+        wlog "INFO: move ${cachefile} to ${ENV_CACHE_DIR}"
+    fi
+
+    tmp_url=${artifact_url}.uploading
+    if ! wget -nv --method=PUT --body-file="${artifact_path}" \
+        --header="Content-Type: application/octet-stream" \
+        -O /dev/null "${tmp_url}"; then
+        wlog "ERROR: ${package}: post ${artifact_path} to ${tmp_url} failed."
+        exit 1
+    fi
+    if ! wget -nv --method=MOVE --header="Destination: ${artifact_url}" \
+        -O /dev/null "${tmp_url}"; then
+        wlog "ERROR: ${package}: publish ${tmp_url} to ${artifact_url} failed."
+        exit 1
+    fi
+    wlog "INFO: post ${artifact_path} to ${artifact_url} successfully."
 }
 
 set_force() {
@@ -565,6 +670,7 @@ exec_main() {
         check) check_cache;;
         pull) pull_cache;;
         push) push_cache;;
+        post) post_cache;;
         setforce) set_force;;
         set1force) set_force once;;
         unsetforce) unset_force;;

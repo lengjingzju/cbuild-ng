@@ -8,7 +8,9 @@
 
 > Buildroot, Yocto, and CBuild-ng all look as though they are "doing embedded builds," but what each is actually built for is fundamentally different: Buildroot builds images — "how to produce a rootfs in one shot"; Yocto builds distribution policy — "how to express the customization rules of any Linux distribution"; CBuild-ng builds a development platform and delivery pipeline — "when dozens of engineers, thousands of packages, cross-chip and cross-OS targets, air-gapped networks, and a product that eventually has to ship all come together, how to let everyone change one line and see the result right away, and still hand off a single package — or the entire rootfs — as a self-contained unit to another team or customer.
 
-> **Why CBuild-ng**: Once a project grows to hundreds of packages and dozens of top-level applications, what slows a team down is rarely compilation speed. It is the inability to say exactly "who changed what will break whom", builds that cannot be reproduced on an air-gapped network, and dependencies discovered missing only just before shipment. CBuild-ng consolidates dependencies, isolation, caching, compliance, and release into one auditable pipeline—what a package can see is determined by what it declares, unchanged inputs produce unchanged artifacts, and build results can be delivered as-is.
+> Conan and CBuild-ng both look as though they "manage C/C++ artifacts", but what they unify is fundamentally different: Conan unifies **artifact coordinates** — one recipe per package, many configuration coordinate sets, each resolving its own graph and reusing binaries by `package_id`; CBuild-ng unifies **configuration values, dependency provisioning and operation entry points** — one static graph for the whole project, one `.config` deciding the branch. The former is a package-distribution management platform, the latter a unified development-and-release platform (2.7, 8.11).
+
+> **Why CBuild-ng**: Once a project grows to hundreds of packages and dozens of top-level applications, what slows a team down is rarely compilation speed. It is the inability to say exactly "who changed what will break whom", builds that cannot be reproduced on an air-gapped network, and dependencies discovered missing only just before shipment. CBuild-ng consolidates dependencies, isolation, caching, compliance, and release into one auditable pipeline—what a package can see is determined by what it declares, unchanged inputs produce unchanged artifacts, and build results can be delivered as-is. With its prebuild mechanisms and artifact repository, dozens of near-identical products differ by one configuration file, differences never have to be written into the build system, and shipment stays on the same chain.
 
 
 ## Table of Contents
@@ -27,9 +29,10 @@
   - [2.4 Advantage 4: Zero-Cost Mode Switching](#24-advantage-4-zero-cost-mode-switching)
   - [2.5 Advantage 5: Onboard the Existing Ecosystem Without Rewriting](#25-advantage-5-onboard-the-existing-ecosystem-without-rewriting)
   - [2.6 Advantage 6: Complete Delivery Forms, Compliance as a Natural Byproduct of Builds](#26-advantage-6-complete-delivery-forms-compliance-as-a-natural-byproduct-of-builds)
-  - [2.7 Advantage 7: Auditable and Masterable](#27-advantage-7-auditable-and-masterable)
-  - [2.8 Open-Source Contributions](#28-open-source-contributions)
-  - [2.9 Industry Adoption](#29-industry-adoption)
+  - [2.7 Advantage 7: Artifact Repository and Prebuild Virtual Packages](#27-advantage-7-artifact-repository-and-prebuild-virtual-packages)
+  - [2.8 Advantage 8: Auditable and Masterable](#28-advantage-8-auditable-and-masterable)
+  - [2.9 Open-Source Contributions](#29-open-source-contributions)
+  - [2.10 Industry Adoption](#210-industry-adoption)
 - [3. Overall Architecture](#3-overall-architecture)
   - [3.1 Architecture at a Glance](#31-architecture-at-a-glance)
   - [3.2 Directory Layout](#32-directory-layout)
@@ -89,8 +92,9 @@
   - [8.8 IMake vs. CMake, Item by Item](#88-imake-vs-cmake-item-by-item)
   - [8.9 Choosing by Scenario](#89-choosing-by-scenario)
   - [8.10 Hybrid Architecture Strategies](#810-hybrid-architecture-strategies)
-  - [8.11 Honest Limitations](#811-honest-limitations)
-  - [8.12 Migrating from Other Build Systems](#812-migrating-from-other-build-systems)
+  - [8.11 Artifact Repository vs Conan: A Linux-Only Assessment](#811-artifact-repository-vs-conan-a-linux-only-assessment)
+  - [8.12 Honest Limitations](#812-honest-limitations)
+  - [8.13 Migrating from Other Build Systems](#813-migrating-from-other-build-systems)
 - [9. Design and Philosophy in Detail](#9-design-and-philosophy-in-detail)
   - [9.1 Ecosystem Compatibility: Inheriting the Past, Compatible with the Present](#91-ecosystem-compatibility-inheriting-the-past-compatible-with-the-present)
   - [9.2 Middle-Layer Isolation: Keeping the Top Stable and the Bottom Replaceable](#92-middle-layer-isolation-keeping-the-top-stable-and-the-bottom-replaceable)
@@ -125,6 +129,8 @@ The three layers communicate through three kinds of contracts—**environment va
 One point deserves special mention: the ownership of `inc.rule.mk`. Physically it lives in `scripts/core/`, in the same directory as the IMake templates, but it does not answer "how to write compilation rules". It is part of the CBuild build platform: it chains the download, patch, cache, and install scripts into a single build pipeline, and invokes Autotools, CMake, Meson, a native Makefile, or IMake according to the package declaration. This document therefore lists it alongside the top-level `Makefile` and `gen_build_chain.py` as one of the platform layer's core trio, while the IMake compilation-tool layer consists only of the other five templates plus the unified template `inc.makes`.
 
 The name IMake has two meanings: **Include Makefile** (building by including templates) and **I have the make** (anyone with a basic grasp of Makefiles can fully master and modify it). The second meaning is quite serious: the entire implementation of IMake is readable Makefile. If something does not fit, you can change it directly, and the change takes effect immediately—no waiting for a release.
+
+The platform also provides prebuild mechanisms and an artifact repository, so development state and delivery state stay on the same chain (6.5.6.7). That is what the "unified development and release platform" positioning means.
 
 ## 1.2 What Problems Do CBuild-ng/IMake Solve?
 
@@ -269,6 +275,8 @@ Each package uses one `mk.deps` file to declare its identity, dependencies, and 
 
 The supported dependency semantics are quite complete: hard dependencies, weak dependencies, conditional dependencies, strong selects, weak selects, conflicts, OR dependencies (choose one of several), explicit subtarget dependencies, and environment-variable-based dependencies. **Virtual packages** are also supported—they produce no build action at all and exist only to organize the menu structure, in four types: `menuconfig` / `config` / `choice` / `menuchoice`.
 
+The **prebuild virtual package** builds on the `choice` form: `#VDEPS(prebuild)` declares two candidate packages (a source-built `<pkg>` and a `prebuild-<pkg>` carrying a prebuilt artifact) and lets the configuration menu pick exactly one; `versioncfg` / `compilecfg` generate the version and compile-option entries, and `build-pkg` normalizes the selected candidate to the same package name. Upper packages therefore keep the same dependency line no matter which candidate wins, and the choice is visible as one line in `auto.mk` instead of being arbitrated at build time (6.1.4.2, 6.2).
+
 The `native` semantics: one declaration generates both a cross-compiled package and a native-compiled package; the native one automatically gets the `-native` suffix, and the cross package can depend on host tools supplied by the native package (for example, cross-compiling ncurses needs the native `tic` to generate the terminfo database).
 
 ### 1.5.2 Graphical Configuration with Kconfig
@@ -319,6 +327,8 @@ This information comes from the metadata fields in each package's `mk.deps`. In 
 - **Concurrency safety**: downloads and cache operations use file locks, so multi-threaded builds never write the same archive concurrently.
 - **Development mode**: once a package is put into development mode its sources are no longer overwritten, and code can be edited and debugged directly in the output directory.
 - **Status query**: one command shows the branch, last commit, and working-tree changes of every git-type package.
+- **Artifact repository**: product-level artifact lookup and publishing on the same cache chain, with one `.config` deciding exactly one artifact; see 6.5.6.7.
+- **Prebuild mechanisms**: the prebuild virtual package and the in-package prebuild switch express "prebuilt or source-built" in the configuration menu; see 6.1.4.2 and 6.5.6.7.
 
 ### 1.5.5 Delivery and Compliance
 
@@ -456,7 +466,13 @@ All four forms automatically ship a license manifest (TXT + HTML), an SPDX index
 
 License declarations support four forms, covering how upstream projects actually look in the wild: SPDX identifiers (linking to the SPDX page), URLs, references to a common license directory (`common://`, so a single text is stored in only one place), and source-file fragments (`file:xxx;line=m-n;dst=xxx`, for cases where license text is embedded in a large file—for example, lua's license sits in a specific line range of `doc/readme.html`).
 
-## 2.7 Advantage 7: Auditable and Masterable
+## 2.7 Advantage 7: Artifact Repository and Prebuild Virtual Packages
+
+The cache in 2.3 already reuses artifacts locally and over the network; the artifact repository makes that reuse product-level, while the prebuild virtual package and the in-package prebuild switch express "prebuilt or source-built" in the configuration menu. The server stays a dumb directory and the configuration authority stays one `.config`: adding a product adds one `def_config`, and `Kconfig` / `auto.mk` / `Target` do not move. Development state and delivery state are therefore the same chain, which is what the "unified development and release platform" positioning means in practice; the mechanism is in 6.5.6.7.
+
+The cost curve is the real advantage: a coordinate-based package manager grows roughly as `configuration dimensions × products × packages`, while CBuild-ng grows with the number of packages and barely with the number of products. More options, more chips and more near-identical products just change values in one file; they do not multiply entry points or configuration authorities. On Linux this is the sharpest difference from Conan's model (8.11).
+
+## 2.8 Advantage 8: Auditable and Masterable
 
 This one is not a feature but the design tone of the entire system, yet it has the greatest impact on long-term maintenance:
 
@@ -465,7 +481,7 @@ This one is not a feature but the design tone of the entire system, yet it has t
 - **The regular expressions for the dependency syntax ship with the project as diagrams** (`regex_deps.svg`, `regex_incdeps.svg`, `regex_vdeps.svg` under `scripts/bin`), so the syntax boundaries are precisely checkable rather than guessed.
 - **Command echo can be turned on at any time**: `make PREAT= MFLAG=` is the standard technique for diagnosing any compiler-flag problem.
 
-## 2.8 Open-Source Contributions
+## 2.9 Open-Source Contributions
 
 Two Linux kernel build issues discovered during this project's development have been fixed and merged upstream:
 
@@ -516,7 +532,7 @@ This patch removes the need to copy Kbuild files by hand when separating compila
 
 Both patches grew out of the same requirement: **keep configuration and build output out of the source tree**. CBuild-ng ran into two limitations of the kernel build system in practice, fixed them and contributed the fixes back to the community, and then handled backward compatibility in its own templates.
 
-## 2.9 Industry Adoption
+## 2.10 Industry Adoption
 
 The most public implementation of this build system is the **Cooper™ Developer Platform**, launched by a US-listed chip vendor at CES 2024. At the bottom of the Cooper Foundry software stack sits **Cooper Core**—a Linux-based operating system, compiler, and SDK that adds an open-source software integration framework on top of the vendor's existing development tools. That core is a customization of CBuild, and the demo video in public materials calls it "a disruptive innovation". CBuild-ng is the next generation of CBuild, going further in standards conformance and feature completeness.
 
@@ -831,6 +847,7 @@ In Yocto mode the output root is `build/` instead of `output/`, the cache direct
 ## 3.9 The Open-Source Software Layer and the System Package Layer
 
 The open-source software layer is the main body of the resource-script layer. Its directory structure maps one-to-one onto the configuration menu, and it is the most intuitive sample for understanding "one directory, one package".
+
 ### 3.9.1 Classification Structure
 
 ```
@@ -1216,6 +1233,7 @@ It is a statically linked C program shipped with standalone packages as a cross-
 ## 3.11 Key File Index and Compatibility Notes
 
 The files most often opened when reading or integrating the project are listed below, along with which interfaces can be relied on over the long term.
+
 ### 3.11.1 Key File Index
 
 Organized as "I want to change X—which file do I touch?":
@@ -1589,6 +1607,7 @@ ENV_TOOL_DIR     : /home/lengjing/data/cbuild-ng/scripts/bin
 ENV_DOWN_DIR     : /home/lengjing/data/cbuild-ng/output/mirror-cache/downloads
 ENV_CACHE_DIR    : /home/lengjing/data/cbuild-ng/output/mirror-cache/build-cache
 ENV_MIRROR_URL   : http://127.0.0.1:8888 # Example of starting http server: python3 -m http.server 8888
+ENV_ARTIFACT_URL : http://127.0.0.1:8888 # Artifact path is '<URL>/<pkg>/<version>/<cachefile_name>'
 ENV_TOP_OUT      : /home/lengjing/data/cbuild-ng/output
 ENV_CROSS_ROOT   : /home/lengjing/data/cbuild-ng/output/x86_64-host
 ENV_CFG_ROOT     : /home/lengjing/data/cbuild-ng/output/x86_64-host/config
@@ -1609,6 +1628,7 @@ This echo is worth reading line by line, because every path that follows depends
 | `ENV_DOWN_DIR` | Directory where downloads are kept |
 | `ENV_CACHE_DIR` | Compilation cache directory |
 | `ENV_MIRROR_URL` | Internal mirror address. The script detects whether it is running inside a container and automatically chooses between `127.0.0.1` and `host.docker.internal` |
+| `ENV_ARTIFACT_URL` | Artifact repository root, **independently settable** (`build.env` defaults it to `ENV_MIRROR_URL`, but it can point at another host/port). See 6.5.6.7 |
 | `ENV_TOP_OUT` | Output root directory |
 | `ENV_CROSS_ROOT` | Output root for cross builds (here, a native build), named `<soc-name>` or `<uname -m>-host` |
 | `ENV_CFG_ROOT` | Directory for generated artifacts and configuration |
@@ -1747,6 +1767,7 @@ After saving and exiting, `.config` is written to `ENV_CFG_ROOT` and `config.h` 
 | Force building from source | `make <package>_setforce` |
 | Force a single build | `make <package>_set1force` |
 | Cancel forced build | `make <package>_unsetforce` |
+| Publish this package's artifact to the artifact repository | `make <package>_postcache` |
 | Enter development mode | `make <package>_setdev` |
 | Exit development mode | `make <package>_unsetdev` |
 | View package status | `make <package>_status` |
@@ -2247,6 +2268,18 @@ $ make
 ```
 
 The mirror does not depend on a dedicated service: a directory reachable over HTTP, an NFS mount, or a portable drive all work. `ENV_DOWN_DIR` and `ENV_CACHE_DIR` decide the local landing spots, `ENV_MIRROR_URL` decides the network location tried first; both downloads and caches check the mirror first and fall back to upstream on a miss. Moving the entire directory reproduces the build—this is the most basic delivery method in physically isolated network scenarios.
+
+**Publishing artifacts is a separate concern, and it does not change the mirror above.** `ENV_ARTIFACT_URL` can be set to a completely different address or port; only that address needs a server that accepts `PUT` / `MOVE` (`python3 -m http.server` is read-only and returns 405 there):
+
+```sh
+# 5. Artifact repository (only needed when products publish prebuilt artifacts)
+$ cd /srv/cbuild-artifacts
+$ dufs -A -p 8889                        # https://github.com/sigoden/dufs
+$ export ENV_ARTIFACT_URL=http://a.b.c.d:8889
+$ make <package>_postcache               # publish one package; CI loops over Target
+```
+
+With `dufs -A -p 8889 -a admin:123@/:rw`, put the credentials in `~/.netrc`; see 6.5.6.7 for the server requirements and the publish mechanism.
 
 ## 4.6 Troubleshooting
 
@@ -4873,6 +4906,7 @@ Not scaling parallelism linearly on high-core-count machines is deliberate: buil
 | `ENV_DOWN_DIR` | Path where downloaded packages are kept |
 | `ENV_CACHE_DIR` | Path where compilation caches are kept |
 | `ENV_MIRROR_URL` | Internal HTTP mirror URL. A service can be created quickly with `python3 -m http.server 8888` |
+| `ENV_ARTIFACT_URL` | Artifact repository root, **independently settable**; `build.env` defaults it to `ENV_MIRROR_URL` and exports it, `clean.env` unsets it. See 6.5.6.7 |
 | `ENV_MIRROR_CFG` | Path of the external HTTP mirror configuration file; contents are JSON, see `process_mirror.py`'s `DEF_MIRROR_DICT` |
 | `ENV_TOP_OUT` | Output root directory (`output`) |
 | `ENV_CFG_ROOT` | Path where generated files are kept (global Kconfig, Makefile, statistics files, etc.) |
@@ -4919,6 +4953,7 @@ The most frequent items are listed as "symptom → cause and fix"; see the corre
 | make cannot find `inc.env.mk` after sourcing build.env | `ENV_MAKE_DIR` was not exported or points at the wrong directory. Re-source the environment script; when using IMake standalone, export `ENV_MAKE_DIR` manually pointing at `scripts/core`. Check: `env \| grep ENV_MAKE_DIR` |
 | Downloads always go to the original site | The HTTP service pointed to by `ENV_MIRROR_URL` does not provide a same-named file under `/downloads`, or `wget --spider` cannot see a 200. Check: `python3 -m http.server 8888` |
 | How does the team share caches | Put `ENV_CACHE_DIR` on NFS, or provide a `/build-cache` directory on the mirror server; pointing `ENV_MIRROR_URL` at that service pulls remote caches automatically. Check: `python3 -m http.server 8888` |
+| Publishing an artifact fails with 405 / 401 | Check `ENV_ARTIFACT_URL`, not `ENV_MIRROR_URL`: the read-only `python3 -m http.server 8888` used for the mirror does not accept `PUT` / `MOVE`. Point `ENV_ARTIFACT_URL` at a WebDAV-capable server ([dufs](https://github.com/sigoden/dufs), nginx `ngx_http_dav_module`, Apache `mod_dav`) and put credentials in `~/.netrc`; see 6.5.6.7 |
 | Sourcing hangs at cloning in Yocto mode | `yocto.env` fetches poky on first initialization. In an isolated network, prepare `build/poky` on the external network first, or change `POKY_URL` to a reachable mirror. Check: `source scripts/yocto.env generic` |
 
 ## 6.4 Task Analysis
@@ -5216,6 +5251,7 @@ CBuild-ng distinguishes two kinds of mirrors with different responsibilities:
 | Type | Environment variable | Contents | Role |
 | --- | --- | --- | --- |
 | **Internal mirror** | `ENV_MIRROR_URL` | One HTTP directory containing `downloads/` and `build-cache/` (`sstate-cache/` in Yocto mode) | Intranet acceleration and offline builds |
+| **Artifact repository** | `ENV_ARTIFACT_URL` (independently settable) | `<URL>/<pkg>/<version>/<cache filename>` (`dev/` without a version) | Product-level artifact publishing and lookup; the `ENV_MIRROR_URL` mirror stays read-only; see 6.5.6.7 |
 | **External mirror mapping** | `ENV_MIRROR_CFG` | A dictionary file mapping upstream address prefixes to mirror address prefixes | Domestic acceleration |
 
 #### 6.5.1.1 The External Mirror Mapping Table
@@ -5593,12 +5629,12 @@ When `CACHE_GRADE` exceeds the sequence length it automatically converges to the
 ```sh
 process_cache.sh -m <method> [-r <result>] -p <package> [-v <version>] [-n] \
     [-s <srcname>] -o <outdir> -i <insdir> -g <grade> [-c <checksum>] \
-    [-d <depends>] [-a <appends>] [-u <url>] [-V <verbose>]
+    [-d <depends>] [-a <appends>] [-u <url>] [-A <artifact>] [-V <verbose>]
 ```
 
 | Argument | Meaning |
 | --- | --- |
-| `-m` | Operation: `check` / `pull` / `push` / `setforce` / `set1force` / `unsetforce` |
+| `-m` | Operation: `check` / `pull` / `push` / `post` / `setforce` / `set1force` / `unsetforce` |
 | `-r` | Result file path. On a `check` hit the cache filename is written there, as the criterion for later steps |
 | `-p` | Package name (required) |
 | `-v` | Package version; enters the cache filename |
@@ -5611,15 +5647,17 @@ process_cache.sh -m <method> [-r <result>] -p <package> [-v <version>] [-n] \
 | `-d` | Manually specified dependency list; `none` means no dependencies; otherwise analyzed automatically |
 | `-a` | Additional verification string |
 | `-u` | Download address in the form `[type]address`, e.g. `[tar]https://...` |
+| `-A` | Artifact mode (the `<pkg>` directory layer). Enables artifact-repository lookup in `check`, required by `post` |
 | `-V` | Whether to generate a log file |
 
-The six operations:
+The seven operations:
 
 | Method | Behavior | Required arguments |
 | --- | --- | --- |
 | `check` | Computes the checksum and compares against local/network caches; on a hit creates the result file | `-m -p -o -i -g -r` |
 | `pull` | Unpacks the cache package into the installation directory | `-m -p -o -i -g` |
 | `push` | Packs the installation directory as a cache | `-m -p -o -i -g` |
+| `post` | Publishes the cache package to the artifact repository | `-m -p -o -i -g -A` |
 | `setforce` | Sets forced building from source (persistent) | `-m -p -o` |
 | `set1force` | Sets forced building from source once | `-m -p -o` |
 | `unsetforce` | Cancels forced build (and deletes local caches) | `-m -p -o -i` |
@@ -5647,10 +5685,13 @@ The complete `check` process:
 1. Collect three kinds of verification inputs—source verification, dependency verification, and extra verification—into a temporary file.
 2. Sort the temporary file by its first column (eliminating order differences), append the `appends` content, then md5 the whole file to get the final checksum written to `<package>-checksum`.
 3. Assemble the cache filename from the checksum and check the local `ENV_CACHE_DIR` first; on a hit, write the filename into the result file.
-4. On a local miss with `ENV_MIRROR_URL` set, use `wget --spider` to probe `<mirror>/build-cache/<cache filename>`; if present, delete old local caches for the same package (avoiding accumulation of caches with different checksums), clean the installation directory, download the new cache, and write the result file.
-5. On a complete miss, record `UNMATCH` and (with verbose enabled) explain why in the log.
+4. On a local miss with `-A <artifact>` and `ENV_ARTIFACT_URL` set, probe the artifact repository for `<cache filename>`; a hit is fetched and verified before it enters `ENV_CACHE_DIR`, and any failure falls through to the next step (6.5.6.7).
+5. Otherwise, with `ENV_MIRROR_URL` set, probe `<mirror>/build-cache/<cache filename>` and do the same verified download.
+6. On a complete miss, record `UNMATCH` and (with verbose enabled) explain why in the log; the package is built from source and `push` writes the result to the local cache.
 
 **The sorting step is easy to overlook but important**: filesystem traversal order can differ between machines, and without sorting identical inputs produce different checksums, leading to "a cache pushed by machine A cannot be used by machine B".
+
+**Integrity is a property of the file, not of a revision chain**: the checksum in the filename is the input fingerprint, and the staging name + integrity check guarantee that the bytes under that name are complete. HEAD probes use wget's exit status, not a text match on the spider output, so a URL containing "200" cannot be mistaken for an existing artifact.
 
 **Forced build is implemented** with a marker file `<outdir>/<package>-force` whose contents record the timestamp and reason. If `check` finds that file, it skips matching outright; if the contents contain `once`, the file is deleted after this skip (implementing "force only once"). Besides deleting the marker, `unsetforce` also deletes the package's local cache files at every cache level—because those caches are "artifacts from before the forced build" and may no longer match the current intent.
 
@@ -5711,6 +5752,66 @@ Once forced build is set, every build prints a warning:
 ```
 WARNING: Force Build busybox.
 ```
+
+#### 6.5.6.7 Artifact Repository: The Alternate Prebuild Mode
+
+The artifact repository is not a second build chain. It is the existing cache path extended by one more remote layer: `<URL>/<artifact>/<version>/<cache filename>` (or `<URL>/<artifact>/dev/<cache filename>` when the package has no `VERSION`). `ENV_ARTIFACT_URL` is exported by `scripts/build.env` (defaulting to `ENV_MIRROR_URL`, but independently settable) and unset by `scripts/clean.env`; the server stays a dumb directory. Since the cache filename already carries `<prefix>--<package>--<version>--<checksum>.tar.gz`, `<artifact>` and `<version>` are human-readable directory layers for archiving, permissions and pruning — the `<checksum>` is still the real key.
+
+**What enables it.** The `compilecfg` token generates `CONFIG_<PKG>_PREBUILD` and `CONFIG_<PKG>_NATIVE_PREBUILD` (6.1.4.2). `inc.rule.mk` uses two Make variables (only when `CACHE_BUILD=y`):
+
+- `ARTIFACT_MODE ?= y` enables the default derivation: `ARTIFACT_PKG` is derived from `PACKAGE_NAME` by stripping the `-native` suffix and the `prebuild-` prefix; the corresponding `CONFIG_<PKG>_PREBUILD` (or `CONFIG_<PKG>_NATIVE_PREBUILD` when `NATIVE_BUILD=y`) is then checked, and if it is not `y`, `ARTIFACT_PKG` is cleared.
+- Setting `ARTIFACT_MODE` to anything other than `y` **disables the default artifact-repository definition**. The package can then fill in `ARTIFACT_PKG` itself (a custom `<artifact>` directory name), or leave it empty to skip the artifact repository entirely and fall back to the ordinary cache / mirror chain.
+
+`check` and `post` both pass `-A '$(ARTIFACT_PKG)'` to `process_cache.sh`, so `ARTIFACT_PKG` is the single switch for artifact mode. The package Makefile must `-include $(ENV_CFG_ROOT)/.config` **before** `include $(ENV_MAKE_DIR)/inc.rule.mk` — the same requirement as `versioncfg` / `compilecfg` packages — otherwise `CONFIG_*` never reaches the template and artifact mode silently stays off. Packages without `compilecfg` print `Ignore Posting <package> Cache.` for `make <package>_postcache`.
+
+**Lookup and publish.**
+
+| Stage | Behavior |
+| --- | --- |
+| `check` | local `ENV_CACHE_DIR` → artifact URL (when `-A` is set) → `<ENV_MIRROR_URL>/build-cache/<cache filename>` → `UNMATCH` (source build, then `push` to the local cache) |
+| `post` | explicit: `make <package>_postcache` calls `process_cache.sh -m post -A <artifact>`; idempotent (an existing final URL is skipped), and can rebuild the local cache from `INS_TOPDIR` if missing |
+
+There is no `all_postcaches` aggregate target; CI should loop over `Target` or the selected package list. `post` does not change the dependency graph and does not reinterpret `PREBUILD`: it only publishes the artifact that this `.config` already produced.
+
+**Server.** `ENV_MIRROR_URL` is unchanged: `python3 -m http.server 8888` serves `downloads/` and `build-cache/` perfectly well as a read-only mirror. **Only `ENV_ARTIFACT_URL` requires `PUT` and `MOVE`**, and it is set independently — a different port, a different host, even a different service in the isolated network:
+
+```sh
+$ cd /srv/cbuild-artifacts
+$ dufs -A -p 8889            # [dufs](https://github.com/sigoden/dufs) (`-A` allows upload/delete/search/edit and WebDAV `MOVE`)
+$ export ENV_ARTIFACT_URL=http://a.b.c.d:8889   # ENV_MIRROR_URL stays http://a.b.c.d:8888
+```
+
+**What the server has to implement.** `MOVE` is a WebDAV method, not core HTTP, so `PUT` alone is not enough:
+
+| Server | `PUT` | `MOVE` | Notes |
+| --- | --- | --- | --- |
+| [dufs](https://github.com/sigoden/dufs) `dufs -A -p 8889` | Yes | Yes | `-A` enables both `allow_upload` and `allow_delete`, which the MOVE branch requires; `handle_move` uses `fs::rename` |
+| nginx `ngx_http_dav_module` | Yes | Yes | Not built by default (`--with-http_dav_module`); set `dav_methods PUT DELETE MKCOL COPY MOVE;` and `create_full_put_path on`. nginx's PUT already writes a temporary file and renames it, so the staging name is belt-and-braces there |
+| Apache `mod_dav` (+ `mod_dav_fs`) | Yes | Yes | Class 1 / 2 WebDAV with `Dav On` and a `DavLockDB` |
+| `python3 -m http.server 8888` | No | No | Read-only: fine for `ENV_MIRROR_URL`, unusable for `ENV_ARTIFACT_URL` |
+| S3-style object stores, Conan/Artifactory/Nexus remotes | Gateway-dependent | No | No MOVE method; they use `COPY` + `DELETE`, presigned PUT, or a REST/coordinate API |
+
+**About the client command.** `wget --method=MOVE --header="Destination: <absolute-URL>"` is **not** a wget-specific WebDAV command. GNU Wget 1.20+ `--method` simply puts whatever string it is given into the request line (the manual calls this "RESTful scripting"); wget does not parse `207 Multi-Status`, `Overwrite`, or lock tokens, and on redirect it suspends the custom method except for 307. `MOVE` itself and the `Destination` header are defined by WebDAV (RFC 4918 §9.8 / §10.3) — not core HTTP — and `Destination` must be an absolute URI, which is exactly the form of `${artifact_url}`. The equivalent is `curl -X MOVE -H 'Destination: <URL>' <staging-url>`; `post_cache` falls back to it when wget is too old for `--method`, and reports explicitly if the server answers 405/501.
+
+Note that `build.env` defaults `ENV_ARTIFACT_URL` to `ENV_MIRROR_URL` for convenience; override it explicitly whenever the mirror server is read-only.
+
+**Probe**: By default, a HEAD request is sent to check whether the file already exists in the artifact repository. If it does, the process exits immediately without making the POST. Setting `export ENV_FORCE_POST=y` skips the probe and POSTs directly.
+
+**Authentication.** `wget` reads `~/.netrc` by default and applies it to HTTP Basic/Digest. With `dufs -A -p 8889 -a admin:123@/:rw`, add (`machine` takes the host only, no scheme and no port):
+
+```
+machine 127.0.0.1
+login admin
+password 123
+```
+
+and `chmod 600 ~/.netrc`. HEAD probes, GET downloads and PUT/MOVE uploads then authenticate without extra flags. Inside a container use the corresponding hostname (`host.docker.internal`) as the `machine` value.
+
+**Upload integrity.** A `PUT` interrupted halfway must never leave a half artifact under the final URL. `post` uploads to `<cache filename>.uploading` and only then issues a WebDAV `MOVE` (server-side `rename`, atomic inside one directory) to the final name. An interrupted transfer can only leave a `.uploading` staging file, which the next `post` overwrites; `check` probes only the final name, so a partial upload is never fetched. Before publishing, the local cache file is verified with `tar -tzf`; on the download side `<cache filename>.downloading` is verified the same way before it is moved into `ENV_CACHE_DIR`. Neither side can leave a corrupt cache that a later `pull` would try to unpack.
+
+**Configuration fingerprint.** `versioncfg`'s `VERSION` (via `-v`) and `CHECKSUM` (via `CACHE_APPENDS` / `SRC_REV`) already enter the cache key. `BUILDFLAG` / `NATIVE_BUILDFLAG` are free-form strings and are **not** appended automatically; if they affect the artifacts, add `CACHE_APPENDS += BUILDFLAG=$(BUILDFLAG)` (and the native counterpart), as with `ENV_BUILD_TYPE` in 9.9.17. `PREBUILD` itself is a policy switch (fetch vs compile), not a build input, so it must not enter `CACHE_APPENDS`.
+
+Compared with a coordinate-based package repository (for example a Conan remote), nothing here has to be parsed on the server: the client computes the key from the inputs, the server only stores and serves files. Products still differ by exactly one `.config`; adding a product adds one `def_config`, not a family of profiles and lockfiles.
 
 ### 6.5.7 Licenses: gen_package_infos.py
 
@@ -7405,6 +7506,7 @@ This table targets the layer of "how to write the build script inside a single p
 | Linux kernel external modules | CBuild-ng (IMake driver template) | Output/source separation, cross-kernel-version adaptation, and symbol export in one |
 | Strict hermetic builds and sandboxes required | Bazel | CBuild-ng's isolation is not namespace-level |
 | Delivering a single installable file across distributions | CBuild-ng (CPK / execld) | Bundles glibc and ld.so, user-space install, no daemon |
+| Many near-identical Linux products, many options, local sources without versions, air-gapped shipment | CBuild-ng artifact repository | One `.config` per product (8.11) |
 
 ## 8.10 Hybrid Architecture Strategies
 
@@ -7417,7 +7519,21 @@ Large projects are rarely a single-choice question. The pragmatic approach is to
 
 This is exactly why `inc.rule.mk` exists: it makes "packages built by different build systems" look like the same thing to the platform.
 
-## 8.11 Honest Limitations
+## 8.11 Artifact Repository vs Conan: A Linux-Only Assessment
+
+**Scope: Linux as both build host and target**, and the scenario this document cares about — dozens of near-identical products, many changing options, several chips and libc variants, thousands of packages, local sources without upstream versions, physically isolated networks, and a product that eventually ships. Here the CBuild-ng artifact repository is **substantially stronger than Conan**. Not because Conan is weak: its `package_id` reuse matrix, lockfile freezing and `CMakeDeps`/`CMakeToolchain` integration are mature. The reason is a **target-function mismatch**, and the four statements below are the whole comparison.
+
+**1. Positioning.** Conan is a **package-distribution management platform**: one recipe per package, many configuration coordinate sets, each resolving its own dependency graph, then reuse by `package_id`. CBuild-ng is a **unified development-and-release platform**: one static graph for the whole project, one `.config` deciding the branch, with input verification, cache keys and delivery artifacts generated from it. The former is "per-package declarations × many coordinates", the latter "one generation × one set of values".
+
+**2. The artifact repository itself.** Conan spreads differences across a family of coordinates and a family of priorities; the server must understand the binary model, and three-layer hashing locks down *coordinates and outputs*, with "which binary" chosen by the client against the server's matrix. CBuild-ng compresses differences into one file: supported by its compilation cache and preprocessing mechanisms, the server degrades to a dumb directory, input enumeration locks down *inputs*, and compliance manifests, rootfs, standalone delivery and offline reproduction stay on the same chain. The mechanism is in 6.5.6.7. The dumb directory's price is only that repository-level governance (permissions, multi-tenancy) is handled by file permissions and the release workflow; the cache filename already carries a hash, so locating an artifact by hash is not something CBuild-ng lacks.
+
+**3. Cost curves.** Conan suits a "few stable dimensions, enumerable combinations, library-distribution-centred" artifact repository; its cost grows as `configuration dimensions × products × packages`, and with local sources that have no version its verification layer fails, making it a poor fit for development mode. CBuild-ng's model is "one `.config` decides exactly one set of values": cost grows with the number of packages and barely with the number of products. Many options, many chips, many targets add only configuration values, cache keys and board toolchains — not dependency graphs or entry points — so they cost little more than a low-dimension scenario.
+
+**4. Operation surface.** Conan's manual management and complexity are the model showing through: cognitive load in the same class as Yocto but from a different source, with more fragmented entry points; CI can industrialize the scattered steps but cannot remove "complexity spread across recipes and a family of commands" — one has to understand Conan's principles, command syntax and Python. CBuild-ng is three uniform commands, `source xxx.env; make xxx_config; make <package>-dev/-pkg/-cpk`, and only the one-line dependency statement and rule-integration requirements to learn.
+
+**Judgment.** For a library-distribution organization — ConanCenter upstream ecosystem, teams pulling `lib/1.2@channel` independently of product cadence, version-range negotiation, few stable dimensions — Conan is the right shape and its matrix is an asset. On Linux, when options change often and the output is a shipped product, that matrix becomes coordinate-and-arbitration cost on top of a missing product-level segment; bolting the segment on recreates a layer that competes with `requires` / `package_id` over "who decides". **It is not that Conan is weak, but that once used on its own model it must contend for "who decides"; this scenario requires exactly one authority.** More options, more churn, more similar products, and the more a product has to ship, the more valuable that one openable, diffable `.config` becomes.
+
+## 8.12 Honest Limitations
 
 1. **Windows is not supported** as either build host or target.
 2. **The ecosystem is far smaller than CMake's**. Third-party libraries almost never ship IMake description files; onboarding them must go through `inc.rule.mk`'s native build-system path (that path is complete, but it is still an extra layer).
@@ -7425,11 +7541,11 @@ This is exactly why `inc.rule.mk` exists: it makes "packages built by different 
 4. **No sandbox isolation**. Build actions have the full permissions of the executing user, and malicious build scripts are not intercepted. Choose Bazel or containerized builds if this guarantee is needed.
 5. **The community is small**. Troubleshooting relies more on documentation and reading source than on finding existing answers online. As compensation, this document tries to explain the mechanisms thoroughly, and the entire implementation is readable scripts.
 
-## 8.12 Migrating from Other Build Systems
+## 8.13 Migrating from Other Build Systems
 
 Migration is not a matter of translating scripts once; it begins by fixing package boundaries and dependencies, then choosing the corresponding onboarding method. Paths are given below by source system.
 
-### 8.12.1 Migrating from CMake to IMake
+### 8.13.1 Migrating from CMake to IMake
 
 | CMake | IMake |
 | --- | --- |
@@ -7459,13 +7575,13 @@ Migration is not a matter of translating scripts once; it begins by fixing packa
 
 **When migration is unnecessary**: if the package is a third-party project whose build scripts you do not maintain, do not migrate it—just manage it with `COMPILE_TOOL = cmake`. Migration is only for code you maintain yourself, and is usually done to gain IMake's cross-compilation convenience, Kconfig configuration, and a more transparent build process.
 
-### 8.12.2 Migrating from Autotools
+### 8.13.2 Migrating from Autotools
 
 Migrating an Autotools project to IMake usually yields less benefit than migrating from CMake (because Autotools projects are already managed well by `inc.rule.mk`), and it loses Autotools' feature-detection capability.
 
 Correspondences: `AC_INIT` in `configure.ac` → `PACKAGE_NAME`; `AM_PROG_AR` / `AC_PROG_CC` → handled automatically by the templates; `AC_CHECK_HEADERS` / `AC_CHECK_LIBS` → the sysroot prepared by the platform guarantees existence, no probing needed; `lib_LTLIBRARIES` in `Makefile.am` → `add-libso-build`; `bin_PROGRAMS` → `add-bin-build`; `include_HEADERS` → `INSTALL_HDRS`; `pkgconfig_DATA` → `INSTALL_DATAS_pkgconfig` (use `INSTALL_TODIR_xxx` to install into `/usr/lib/pkgconfig`).
 
-### 8.12.3 Migrating from Buildroot
+### 8.13.3 Migrating from Buildroot
 
 Buildroot's package definitions live in `package/<name>/<name>.mk` and `Config.in`: the former is variable assignments (`FOO_VERSION`, `FOO_SOURCE`, `FOO_SITE`, `FOO_DEPENDENCIES`, `FOO_CONF_OPTS`, etc.), the latter Kconfig entries.
 
@@ -7486,7 +7602,7 @@ Correspondences:
 
 The biggest difference is that **Kconfig does not need to be hand-written**: in Buildroot every package maintains a `Config.in` (including dependencies and help text), whereas in CBuild-ng all of that is generated automatically from `#DEPS` and metadata. For projects with many packages, this one item eliminates a great deal of repetitive work and removes problems like "Config.in's dependencies disagree with the .mk file's dependencies".
 
-### 8.12.4 Migrating from Yocto
+### 8.13.4 Migrating from Yocto
 
 Use `convert_recipe.py` to generate a skeleton, then fill in the gaps using the dependency rules in 6.1 and the build processing in 6.5:
 
@@ -7509,7 +7625,7 @@ $ python3 scripts/bin/convert_recipe.py path/to/foo_1.2.3.bb > foo/mk.deps
 
 **Not migrating at all is an entirely reasonable choice**: CBuild-ng's Yocto mode lets you keep every recipe and only gain `make menuconfig` and the `make` command layer.
 
-### 8.12.5 Criteria for Deciding Whether to Migrate
+### 8.13.5 Criteria for Deciding Whether to Migrate
 
 Do not migrate for migration's sake. Migration is worthwhile in these cases:
 

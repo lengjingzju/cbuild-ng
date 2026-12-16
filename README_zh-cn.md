@@ -8,7 +8,9 @@
 
 > Buildroot、Yocto、CBuild-ng 三家看上去都在「做嵌入式构建」，实际面向的物体根本不同：Buildroot 做镜像「怎么一次性把一套 rootfs 做出来」，Yocto 做发行版策略「怎么表达任意一种 Linux 发行版的定制策略」，CBuild-ng 做开发平台与交付流水线「几十个人、几千个包、跨芯片跨 OS、断网、最终要出货时，怎么让每个人每天改一行看一行，还能把一个包或整个 Rootfs 单独交给另一个团队/客户」。
 
-> **为什么选择 CBuild-ng**：当工程长到上百个包、几十个顶层软件时，拖慢团队的往往不是编译速度，而是「谁改了什么会连累谁」说不清、断网环境下复现不出来、出货前才发现依赖漏写。CBuild-ng 把依赖、隔离、缓存、合规与发布收敛到一条可审计的流水线里——一个包能看见什么由它声明了什么决定，输入不变则产物不变，构建结果可以直接交付。
+> Conan、CBuild-ng 看上去都在「管理 C/C++ 制品」，但统一的物体根本不同：Conan 统一的是**制品坐标**——每包一份 recipe、多组配置坐标，各自解析出各自的图，再按 `package_id` 复用制品；CBuild-ng 统一的是**配置取值、依赖供给与操作入口**——全工程一张静态图，一份 `.config` 决定走哪条分支。前者是软件包发行管理平台，后者是统一开发和发布平台（2.7、8.11）。
+
+> **为什么选择 CBuild-ng**：当工程长到上百个包、几十个顶层软件时，拖慢团队的往往不是编译速度，而是「谁改了什么会连累谁」说不清、断网环境下复现不出来、出货前才发现依赖漏写。CBuild-ng 把依赖、隔离、缓存、合规与发布收敛到一条可审计的流水线里——一个包能看见什么由它声明了什么决定，输入不变则产物不变，构建结果可以直接交付。完善的预编译机制与制品仓让数十个相似的产品只差一份配置，差异不必写进工程，出货仍在同一条链上。
 
 ## 目录
 
@@ -26,9 +28,10 @@
   - [2.4 优势四：零成本的模式切换](#24-优势四零成本的模式切换)
   - [2.5 优势五：既有生态零改写接入](#25-优势五既有生态零改写接入)
   - [2.6 优势六：交付形态完整，合规是构建的自然产物](#26-优势六交付形态完整合规是构建的自然产物)
-  - [2.7 优势七：可审计、可掌握](#27-优势七可审计-可掌握)
-  - [2.8 开源贡献](#28-开源贡献)
-  - [2.9 产业实践](#29-产业实践)
+  - [2.7 优势七：制品仓与 prebuild 虚包](#27-优势七制品仓与-prebuild-虚包)
+  - [2.8 优势八：可审计、可掌握](#28-优势八可审计-可掌握)
+  - [2.9 开源贡献](#29-开源贡献)
+  - [2.10 产业实践](#210-产业实践)
 - [3. 总体架构](#3-总体架构)
   - [3.1 架构总览](#31-架构总览)
   - [3.2 目录结构](#32-目录结构)
@@ -88,8 +91,9 @@
   - [8.8 IMake 与 CMake 的逐项对照](#88-imake-与-cmake-的逐项对照)
   - [8.9 场景选型建议](#89-场景选型建议)
   - [8.10 混合架构策略](#810-混合架构策略)
-  - [8.11 客观的短板](#811-客观的短板)
-  - [8.12 从其他构建系统迁移](#812-从其他构建系统迁移)
+  - [8.11 制品仓 vs Conan：只考虑 Linux 的判定](#811-制品仓-vs-conan只考虑-linux-的判定)
+  - [8.12 客观的短板](#812-客观的短板)
+  - [8.13 从其他构建系统迁移](#813-从其他构建系统迁移)
 - [9. 设计和思想详解](#9-设计和思想详解)
   - [9.1 生态兼容：继承过去，兼容现在](#91-生态兼容继承过去兼容现在)
   - [9.2 中间层隔离：让顶层稳定，让底层可换](#92-中间层隔离让顶层稳定让底层可换)
@@ -124,6 +128,8 @@ CBuild-ng 由三层组成，每一层都可以单独拿出来使用：
 需要特别说明 `inc.rule.mk` 的归属：它在物理路径上位于 `scripts/core/`，与 IMake 模板放在同一目录，但它不承担「怎么写编译规则」的职责，而是 CBuild 构建平台的一部分——它把下载、补丁、缓存、安装这些脚本串成一条构建流水线，并按包声明调用 Autotools、CMake、Meson、原生 Makefile 或 IMake 完成编译。因此本文档把它与顶层 `Makefile`、`gen_build_chain.py` 并列为平台层的核心三件套，而 IMake 编译工具层只包括其余五份模板与统一模板 `inc.makes`。
 
 IMake 的名字有两层含义：**Include Makefile**（包含模板的编译）与 **I have the make**（有一定 Makefile 基础的人都能完全掌握并修改它）。第二层含义是认真的：IMake 的全部实现都是可读的 Makefile，遇到不合适的地方可以直接改，改完立刻生效，不需要等待发版。
+
+平台还提供预编译机制与制品仓，开发态与交付态由此落在同一条链上（6.5.6.7），这正是「统一开发和发布平台」这一定位的含义。
 
 ## 1.2 CBuild-ng/IMake 解决了什么问题
 
@@ -268,6 +274,8 @@ CBuild-ng 是 [CBuild](https://github.com/lengjingzju/cbuild) 的下一代。最
 
 支持的依赖语义相当完整：强依赖、弱依赖、条件依赖、强选择、弱选择、冲突、或依赖（多选一）、显式子目标依赖、基于环境变量的依赖。还支持**虚包**——不产生任何构建动作，只用于组织菜单结构，有 `menuconfig` / `config` / `choice` / `menuchoice` 四种类型。
 
+**prebuild 虚包**正是建立在 `choice` 形态上：`#VDEPS(prebuild)` 声明两个候选包（源码编译的 `<包名>` 与携带预编译制品的 `prebuild-<包名>`），由配置菜单二选一；`versioncfg` / `compilecfg` 生成版本与编译选项配置项，`build-pkg` 把选中的候选归一化成同一个包名。于是无论哪个候选胜出，上层包的依赖行一字不用改，选择结果就是 `auto.mk` 里能打开、能 diff 的一行，而不是构建期再去仲裁（6.1.4.2、6.2）。
+
 `native` 语义：一行声明同时生成交叉编译包与本地编译包，本地包自动带 `-native` 后缀，交叉包可以依赖本地包提供的宿主机工具（例如 ncurses 的交叉编译需要 native 版 `tic` 生成 terminfo 数据库）。
 
 ### 1.5.2 Kconfig 图形化配置
@@ -318,6 +326,8 @@ config GLIB
 - **并发安全**：下载与缓存操作使用文件锁，多线程构建不会出现同一压缩包被并发写入。
 - **开发模式**：把某个包置为开发模式后源码不再被覆盖，可直接在输出目录改代码调试。
 - **状态查询**：一条命令查看全部 git 类型包的分支、最后一次提交与工作区改动。
+- **制品仓**：在同一条缓存链上按配置取回与发布产品级制品，一份 `.config` 精确对应一份制品；见 6.5.6.7。
+- **预编译机制**：prebuild 虚包与包内预编译开关把「预编译还是源码编译」表达在配置菜单里；见 6.1.4.2、6.5.6.7。
 
 ### 1.5.5 交付与合规
 
@@ -455,7 +465,13 @@ CBuild-ng 不要求任何人推倒重来：
 
 许可证声明支持四种形态，覆盖上游项目的各种实际情况：SPDX 标识（链接到 SPDX 页面）、URL、公共许可目录引用（`common://`，同一份文本只存一处）、源文件片段（`file:xxx;line=m-n;dst=xxx`，用于许可证文本嵌在大文件里的情形，例如 lua 的许可证在 `doc/readme.html` 的特定行范围内）。
 
-## 2.7 优势七：可审计、可掌握
+## 2.7 优势七：制品仓与 prebuild 虚包
+
+2.3 的缓存本来就在本地与网络两级复用制品；制品仓把复用做成产品级，prebuild 虚包与包内预编译开关则在配置菜单里表达「预编译还是源码编译」。服务端仍是哑目录，配置权威仍是一份 `.config`：多一个产品只多一份 `def_config`，`Kconfig` / `auto.mk` / `Target` 一字不动。开发态与交付态因此是同一条链，这正是「统一开发和发布平台」这一定位在实际中的含义；机制见 6.5.6.7。
+
+真正的优势在成本曲线：坐标式包管理器的成本约为「配置维度 × 产品数 × 包数」，CBuild-ng 的成本随包数增长、几乎不随产品数增长。选项更多、芯片更多、产品更相似，只是同一份文件里换一组取值，不会把入口数与配置权威数乘上去。只考虑 Linux 时，这正是与 Conan 模型差距最锋利的地方（8.11）。
+
+## 2.8 优势八：可审计、可掌握
 
 这一条不是功能，而是整个系统的设计基调，但它对长期维护的影响最大：
 
@@ -464,7 +480,7 @@ CBuild-ng 不要求任何人推倒重来：
 - **依赖语法的正则表达式以示意图形式随工程提供**（`scripts/bin` 下的 `regex_deps.svg`、`regex_incdeps.svg`、`regex_vdeps.svg`），语法边界是精确可查的，不靠猜。
 - **命令可以随时打开回显**。`make PREAT= MFLAG=` 是排查一切编译参数问题的标准手法。
 
-## 2.8 开源贡献
+## 2.9 开源贡献
 
 本工程的开发过程中发现的两个 Linux 内核构建问题已修复并合入主线：
 
@@ -515,7 +531,7 @@ Date:   Tue May 17 18:51:28 2022 +0800
 
 这两个补丁都源于同一个需求：**让配置与编译输出离开源码树**。CBuild-ng 在实践中撞上了内核构建系统的两处限制，修复后回馈给社区，然后在自己的模板里做了向后兼容处理。
 
-## 2.9 产业实践
+## 2.10 产业实践
 
 某美股芯片厂商在 CES 2024 发布的 **Cooper™ 开发者平台**是这套构建体系最公开的实践。Cooper Foundry 软件栈的最底层是 **Cooper Core**——包含基于 Linux 的操作系统、编译器与 SDK，并在该厂商既有开发工具之上引入开源软件集成框架；这一核心即基于 CBuild 定制，公开材料中的展示视频将其称为「颠覆性的创新」。CBuild-ng 是 CBuild 的下一代，在标准符合度与功能完整度上更进一步。
 
@@ -829,6 +845,7 @@ Yocto 模式下输出根目录是 `build/` 而不是 `output/`，缓存目录是
 ## 3.9 开源软件层与系统包层
 
 开源软件层是资源脚本层的主体。它的目录结构与配置菜单一一对应，也是理解「一个目录一个包」最直观的样本。
+
 ### 3.9.1 分类结构
 
 ```
@@ -1214,6 +1231,7 @@ include $(ENV_MAKE_DIR)/inc.ins.mk
 ## 3.11 关键文件索引与兼容性说明
 
 下面列出阅读与集成时最常打开的文件，以及哪些接口是可以长期依赖的。
+
 ### 3.11.1 关键文件索引
 
 按「我想改 X，该动哪个文件」组织：
@@ -1602,6 +1620,7 @@ ENV_TOOL_DIR     : /home/lengjing/data/cbuild-ng/scripts/bin
 ENV_DOWN_DIR     : /home/lengjing/data/cbuild-ng/output/mirror-cache/downloads
 ENV_CACHE_DIR    : /home/lengjing/data/cbuild-ng/output/mirror-cache/build-cache
 ENV_MIRROR_URL   : http://127.0.0.1:8888 # Example of starting http server: python3 -m http.server 8888
+ENV_ARTIFACT_URL : http://127.0.0.1:8888 # Artifact path is '<URL>/<pkg>/<version>/<cachefile_name>'
 ENV_TOP_OUT      : /home/lengjing/data/cbuild-ng/output
 ENV_CROSS_ROOT   : /home/lengjing/data/cbuild-ng/output/x86_64-host
 ENV_CFG_ROOT     : /home/lengjing/data/cbuild-ng/output/x86_64-host/config
@@ -1622,6 +1641,7 @@ ENV_NATIVE_ROOT  : /home/lengjing/data/cbuild-ng/output/x86_64-native
 | `ENV_DOWN_DIR` | 下载物保存目录 |
 | `ENV_CACHE_DIR` | 编译缓存目录 |
 | `ENV_MIRROR_URL` | 内部镜像地址。脚本会检测是否运行在容器内，自动在 `127.0.0.1` 与 `host.docker.internal` 之间选择 |
+| `ENV_ARTIFACT_URL` | 制品仓根地址，**可单独设置**（`build.env` 默认取 `ENV_MIRROR_URL`，也可指向另一台主机/端口）。见 6.5.6.7 |
 | `ENV_TOP_OUT` | 输出根目录 |
 | `ENV_CROSS_ROOT` | 交叉编译（此处为本地编译）输出根目录，命名规则是 `<soc名>` 或 `<uname -m>-host` |
 | `ENV_CFG_ROOT` | 自动生成物与配置的存放目录 |
@@ -1760,6 +1780,7 @@ $ make menuconfig
 | 设置强制从源码编译 | `make 包名_setforce` |
 | 设置强制编译一次 | `make 包名_set1force` |
 | 取消强制编译 | `make 包名_unsetforce` |
+| 发布本包制品到制品仓 | `make 包名_postcache` |
 | 进入开发模式 | `make 包名_setdev` |
 | 退出开发模式 | `make 包名_unsetdev` |
 | 查看包状态 | `make 包名_status` |
@@ -2260,6 +2281,18 @@ $ make
 ```
 
 镜像不依赖专用服务：一个可通过 HTTP 访问的目录、NFS 挂载点或一块移动硬盘都可以。`ENV_DOWN_DIR` 与 `ENV_CACHE_DIR` 决定本地落点，`ENV_MIRROR_URL` 决定优先访问的网络位置；下载与缓存都先查镜像，未命中再回退到上游。整个目录搬走即可复现构建，这也是物理隔离网络场景下最基本的交付方式。
+
+**发布制品是另一件事，不需要改动上面的镜像。** `ENV_ARTIFACT_URL` 可单独设置成完全不同的地址或端口，只有这个地址需要支持 `PUT` / `MOVE`（只读的 `python3 -m http.server` 在那里会返回 405）：
+
+```sh
+# 五、制品仓（产品要发布预编译制品时才需要）
+$ cd /srv/cbuild-artifacts
+$ dufs -A -p 8889                        # https://github.com/sigoden/dufs
+$ export ENV_ARTIFACT_URL=http://a.b.c.d:8889
+$ make <包名>_postcache                  # 发布单个包，CI 遍历 Target 逐个发布
+```
+
+若以 `dufs -A -p 8889 -a admin:123@/:rw` 启用密码，把凭据写入 `~/.netrc` 即可；服务端要求与发布机制见 6.5.6.7。
 
 ## 4.6 故障排查
 
@@ -4884,6 +4917,7 @@ rankdir=LR
 | `ENV_DOWN_DIR` | 下载包的保存路径 |
 | `ENV_CACHE_DIR` | 编译缓存保存路径 |
 | `ENV_MIRROR_URL` | 内部 HTTP 镜像 URL。可用 `python3 -m http.server 8888` 快速创建服务 |
+| `ENV_ARTIFACT_URL` | 制品仓根地址，**可单独设置**；`build.env` 默认取 `ENV_MIRROR_URL` 并导出，`clean.env` 负责 unset。见 6.5.6.7 |
 | `ENV_MIRROR_CFG` | 外部 HTTP 镜像配置文件路径，内容为 JSON，参考 `process_mirror.py` 的 `DEF_MIRROR_DICT` |
 | `ENV_TOP_OUT` | 输出根目录（`output`） |
 | `ENV_CFG_ROOT` | 自动生成文件的保存路径（全局 Kconfig、Makefile、统计文件等） |
@@ -4930,6 +4964,7 @@ rankdir=LR
 | source build.env 后 make 报找不到 inc.env.mk | ENV_MAKE_DIR 没有导出或指向错误目录。重新 source 环境脚本；单独使用 IMake 时手工 export ENV_MAKE_DIR 指向 scripts/core。；核对：`env \| grep ENV_MAKE_DIR` |
 | 下载总是走原始站点 | ENV_MIRROR_URL 指向的 HTTP 服务没有在 /downloads 下提供同名文件，或 wget --spider 探测不到 200。；核对：`python3 -m http.server 8888` |
 | 团队缓存怎么共享 | 把 ENV_CACHE_DIR 放到 NFS，或在镜像服务器提供 /build-cache 目录；ENV_MIRROR_URL 指向该服务即可自动拉取远端缓存。；核对：`python3 -m http.server 8888` |
+| 发布制品报 405 / 401 | 检查 `ENV_ARTIFACT_URL`，不是 `ENV_MIRROR_URL`：镜像用的只读 `python3 -m http.server 8888` 不接受 `PUT` / `MOVE`。把 `ENV_ARTIFACT_URL` 指向支持 WebDAV 的服务（[dufs](https://github.com/sigoden/dufs)、nginx `ngx_http_dav_module`、Apache `mod_dav`），并把凭据写进 `~/.netrc`；见 6.5.6.7 |
 | Yocto 模式下 source 之后卡在克隆 | yocto.env 会在首次初始化时拉取 poky。隔离网络下先在外网准备好 build/poky，或把 POKY_URL 改成可达镜像。；核对：`source scripts/yocto.env generic` |
 
 ## 6.4 任务分析
@@ -5227,6 +5262,7 @@ CBuild-ng 区分两类镜像，职责不同：
 | 类型 | 环境变量 | 内容 | 作用 |
 | --- | --- | --- | --- |
 | **内部镜像** | `ENV_MIRROR_URL` | 一个 HTTP 目录，含 `downloads/` 与 `build-cache/`（Yocto 模式下是 `sstate-cache/`） | 内网加速与离线构建 |
+| **制品仓** | `ENV_ARTIFACT_URL`（可单独设置） | `<URL>/<pkg>/<version>/<缓存文件名>`（无版本时为 `dev/`） | 产品级制品发布与按配置取回；`ENV_MIRROR_URL` 镜像保持只读；见 6.5.6.7 |
 | **外部镜像映射** | `ENV_MIRROR_CFG` | 一份字典文件，把上游地址前缀映射到镜像地址前缀 | 国内加速 |
 
 #### 6.5.1.1 外部镜像映射表
@@ -5604,12 +5640,12 @@ x86_64--ncurses-native--6.6--69f8db37c3c30ac4a2484bda17f1d936.tar.gz
 ```sh
 process_cache.sh -m <method> [-r <result>] -p <package> [-v <version>] [-n] \
     [-s <srcname>] -o <outdir> -i <insdir> -g <grade> [-c <checksum>] \
-    [-d <depends>] [-a <appends>] [-u <url>] [-V <verbose>]
+    [-d <depends>] [-a <appends>] [-u <url>] [-A <artifact>] [-V <verbose>]
 ```
 
 | 参数 | 含义 |
 | --- | --- |
-| `-m` | 操作方式：`check` / `pull` / `push` / `setforce` / `set1force` / `unsetforce` |
+| `-m` | 操作方式：`check` / `pull` / `push` / `post` / `setforce` / `set1force` / `unsetforce` |
 | `-r` | 结果文件路径。`check` 命中时把缓存文件名写入该文件，作为后续步骤的判据 |
 | `-p` | 包名（必选） |
 | `-v` | 包版本，进入缓存文件名 |
@@ -5622,15 +5658,17 @@ process_cache.sh -m <method> [-r <result>] -p <package> [-v <version>] [-n] \
 | `-d` | 手工指定依赖列表；`none` 表示无依赖；不指定则自动分析 |
 | `-a` | 附加校验字符串 |
 | `-u` | 下载地址，格式为 `[类型]地址`，例如 `[tar]https://...` |
+| `-A` | 制品模式（`<pkg>` 目录层）。`check` 时启用制品仓查找，`post` 时必选 |
 | `-V` | 是否生成日志文件 |
 
-六种操作方式：
+七种操作方式：
 
 | 方式 | 行为 | 必需参数 |
 | --- | --- | --- |
 | `check` | 计算校验和并与本地/网络缓存比对，命中则创建结果文件 | `-m -p -o -i -g -r` |
 | `pull` | 把缓存包解压到安装目录 | `-m -p -o -i -g` |
 | `push` | 把安装目录打包为缓存 | `-m -p -o -i -g` |
+| `post` | 把缓存包发布到制品仓 | `-m -p -o -i -g -A` |
 | `setforce` | 置为强制从源码编译（持续生效） | `-m -p -o` |
 | `set1force` | 置为强制从源码编译一次 | `-m -p -o` |
 | `unsetforce` | 取消强制编译（并删除本地缓存） | `-m -p -o -i` |
@@ -5658,10 +5696,13 @@ process_cache.sh -m <method> [-r <result>] -p <package> [-v <version>] [-n] \
 1. 收集三类校验输入：源码校验、依赖校验、额外校验，写入临时文件。
 2. 把临时文件按第一列排序（消除顺序差异），追加 `appends` 内容，再对整个文件做一次 md5，得到最终校验和写入 `<包名>-checksum`。
 3. 用校验和拼出缓存文件名，先查本地 `ENV_CACHE_DIR`；命中则把文件名写入结果文件。
-4. 本地未命中且设置了 `ENV_MIRROR_URL` 时，用 `wget --spider` 探测 `<镜像>/build-cache/<缓存文件名>`；存在则删除本地的同包旧缓存（避免不同校验和的缓存堆积）、清理安装目录、下载新缓存，再写结果文件。
-5. 都未命中时记录 `UNMATCH` 并（若开启 verbose）在日志中说明原因。
+4. 本地未命中且给了 `-A <artifact>` 且设置了 `ENV_ARTIFACT_URL` 时，在制品仓探测 `<缓存文件名>`；命中则取回并校验后才移入 `ENV_CACHE_DIR`，任何失败都继续走下一步（6.5.6.7）。
+5. 否则设置了 `ENV_MIRROR_URL` 时，探测 `<镜像>/build-cache/<缓存文件名>`，同样做带完整性校验的下载。
+6. 都未命中时记录 `UNMATCH` 并（若开启 verbose）在日志中说明原因；随后从源码构建，由 `push` 写回本地缓存。
 
 **排序这一步容易被忽视但很重要**：文件系统的遍历顺序可能因机器而异，不排序会导致同样的输入产生不同的校验和，从而出现「A 机器推的缓存 B 机器用不上」。
+
+**完整性是文件属性，不是版本链属性**：文件名里的校验和是输入指纹，而暂存名 + 完整性校验保证该名字下的字节是完整的。HEAD 探测依据 `wget` 的退出码，而不是对 spider 文本匹配 "200"，因此 URL 里带 "200" 不会被误判成制品已存在。
 
 **强制编译的实现**是一个标记文件 `<outdir>/<包名>-force`，内容是设置时间戳与原因。`check` 时若发现该文件存在，直接跳过匹配；若文件内容含 `once`，则本次跳过后删除该文件（实现「只强制一次」）。`unsetforce` 除了删除标记，还会删除该包在各缓存级别下的本地缓存文件——因为这些缓存是「被强制编译前的产物」，可能已经与当前意图不符。
 
@@ -5722,6 +5763,66 @@ Unset busybox Force Build.
 ```
 WARNING: Force Build busybox.
 ```
+
+#### 6.5.6.7 制品仓：另一种预编译模式
+
+制品仓不是第二条构建链，而是既有缓存路径多加一层远端：`<URL>/<artifact>/<version>/<缓存文件名>`（包无 `VERSION` 时是 `<URL>/<artifact>/dev/<缓存文件名>`）。`ENV_ARTIFACT_URL` 由 `scripts/build.env` 导出（默认取 `ENV_MIRROR_URL`，但可单独设置），`scripts/clean.env` 负责 unset；服务端仍是一个哑目录。缓存文件名本身已是 `<prefix>--<包名>--<版本>--<校验和>.tar.gz`，所以 `<artifact>` 与 `<version>` 只是便于归档、授权与清理的可读目录层，真正的键仍是 `<校验和>`。
+
+**由什么启用**：`compilecfg` 关键字生成 `CONFIG_<包名>_PREBUILD` 与 `CONFIG_<包名>_NATIVE_PREBUILD`（见 6.1.4.2）。`inc.rule.mk` 用两个 Make 变量控制（仅 `CACHE_BUILD=y` 时）：
+
+- `ARTIFACT_MODE ?= y` 开启默认推导：从 `PACKAGE_NAME` 剥掉 `-native` 后缀与 `prebuild-` 前缀得到 `ARTIFACT_PKG`，再检查对应的 `CONFIG_<包名>_PREBUILD`（`NATIVE_BUILD=y` 时为 `CONFIG_<包名>_NATIVE_PREBUILD`）；若不为 `y`，则把 `ARTIFACT_PKG` 清空。
+- 把 `ARTIFACT_MODE` 设成非 `y` 即**关闭默认仓库定义**：包可自行填写 `ARTIFACT_PKG`（自定义的 `<artifact>` 目录名），或直接留空，完全不走制品仓，回到普通缓存/镜像链。
+
+`check` 与 `post` 都把 `-A '$(ARTIFACT_PKG)'` 传给 `process_cache.sh`，所以 `ARTIFACT_PKG` 是制品模式的唯一开关。包 Makefile 必须**先** `-include $(ENV_CFG_ROOT)/.config`、再 `include $(ENV_MAKE_DIR)/inc.rule.mk`，与 `versioncfg` / `compilecfg` 包的要求一致；否则 `CONFIG_*` 到不了模板，制品模式会静默不生效。未声明 `compilecfg` 的包执行 `make <包名>_postcache` 会打印 `Ignore Posting <包名> Cache.`。
+
+**取回与发布**：
+
+| 阶段 | 行为 |
+| --- | --- |
+| `check` | 本地 `ENV_CACHE_DIR` → 制品仓（给了 `-A` 时）→ `<ENV_MIRROR_URL>/build-cache/<缓存文件名>` → `UNMATCH`（从源码构建，再由 `push` 写回本地缓存） |
+| `post` | 显式动作：`make <包名>_postcache` 调用 `process_cache.sh -m post -A <artifact>`；幂等（最终 URL 已存在则跳过），本地缓存缺失时可从 `INS_TOPDIR` 重新打包 |
+
+没有 `all_postcaches` 汇总目标，CI 应遍历 `Target` 或已选包列表逐个发布。`post` 不改变依赖图，也不重新解释 `PREBUILD`，只是把这份 `.config` 已经产出的制品发布出去。
+
+**服务器**：`ENV_MIRROR_URL` 不用改——`python3 -m http.server 8888` 服务 `downloads/` 与 `build-cache/` 只读镜像完全够用。**只有 `ENV_ARTIFACT_URL` 需要 `PUT` 与 `MOVE`**，且它是单独设置的，可以是另一个端口、另一台主机、隔离网内另一套服务：
+
+```sh
+$ cd /srv/cbuild-artifacts
+$ dufs -A -p 8889            # [dufs](https://github.com/sigoden/dufs)（`-A` 放开上传/删除/搜索/编辑与 WebDAV `MOVE`）
+$ export ENV_ARTIFACT_URL=http://a.b.c.d:8889   # ENV_MIRROR_URL 仍是 http://a.b.c.d:8888
+```
+
+**服务端要实现什么**：`MOVE` 是 WebDAV 方法而非 HTTP 核心方法，所以只支持 `PUT` 不够：
+
+| 服务端 | `PUT` | `MOVE` | 说明 |
+| --- | --- | --- | --- |
+| [dufs](https://github.com/sigoden/dufs) `dufs -A -p 8889` | 支持 | 支持 | `-A` 同时放开 `allow_upload` 与 `allow_delete`（MOVE 分支要求两者），`handle_move` 用 `fs::rename` |
+| nginx `ngx_http_dav_module` | 支持 | 支持 | 默认不编译（需 `--with-http_dav_module`）；配置 `dav_methods PUT DELETE MKCOL COPY MOVE;` 与 `create_full_put_path on`。nginx 的 PUT 本身就先写临时文件再 rename，暂存名在它是双保险 |
+| Apache `mod_dav`（配 `mod_dav_fs`） | 支持 | 支持 | `Dav On` + `DavLockDB`，Class 1 / 2 WebDAV |
+| `python3 -m http.server 8888` | 不支持 | 不支持 | 只读：可作 `ENV_MIRROR_URL` 镜像，不能作 `ENV_ARTIFACT_URL` |
+| S3 类对象存储、Conan / Artifactory / Nexus remote | 看网关 | 不支持 | 没有 MOVE，走 `COPY` + `DELETE`、预签名 PUT 或 REST / 坐标 API |
+
+**关于客户端命令**：`wget --method=MOVE --header="Destination: <绝对URL>"` **不是** wget 专有的 WebDAV 命令。GNU wget 1.20+ 的 `--method` 只是把给定字符串放进请求行（手册称其为 RESTful scripting），wget 不解析 `207 Multi-Status`、`Overwrite` 与锁 token，重定向时除 307 外还会挂起自定义方法改发 GET。`MOVE` 方法与 `Destination` 头由 WebDAV 定义（RFC 4918 §9.8 / §10.3），不属于 HTTP 核心方法，且 `Destination` 必须是绝对 URI——正好就是 `${artifact_url}` 的形式。等价写法是 `curl -X MOVE -H 'Destination: <URL>' <暂存URL>`；`post_cache` 在 wget 过旧不支持 `--method` 时自动回退到它，服务端返回 405/501 时给出明确诊断。
+
+注意 `build.env` 只是为方便把 `ENV_ARTIFACT_URL` 默认取成 `ENV_MIRROR_URL`，镜像服务只读时应显式覆盖它。
+
+**探测**：默认会使用 HEAD 方法探测制品库文件是否已存在，如果存在就直接退出不 POST，如果 `export ENV_FORCE_POST=y`，则不探测直接 POST。
+
+**认证**：`wget` 默认读取 `~/.netrc` 并用于 HTTP Basic/Digest。以 `dufs -A -p 8889 -a admin:123@/:rw` 启用密码时写入（`machine` 只写主机名，不带协议与端口）：
+
+```
+machine 127.0.0.1
+login admin
+password 123
+```
+
+并执行 `chmod 600 ~/.netrc`。HEAD 探测、GET 下载与 PUT/MOVE 上传随之自动认证，无需额外参数。容器内把 `machine` 换成对应主机名（如 `host.docker.internal`）。
+
+**上传完整性**：`PUT` 传到一半中断，绝不能在最终 URL 留下半个制品。`post` 先上传到 `<缓存文件名>.uploading`，再发 WebDAV `MOVE`（服务端 `rename`，同目录内原子）改到最终名；中断只会留下 `.uploading` 暂存文件，下次 `post` 覆盖它，而 `check` 只探测最终名，半文件永远不会被取用。发布前用 `tar -tzf` 校验本地缓存文件；下载侧同样先落到 `<缓存文件名>.downloading`、校验通过再移入 `ENV_CACHE_DIR`。两端都不会留下会被后续 `pull` 解包的损坏缓存。
+
+**配置指纹**：`versioncfg` 的 `VERSION`（经 `-v`）与 `CHECKSUM`（经 `CACHE_APPENDS` / `SRC_REV`）已经进缓存键；`BUILDFLAG` / `NATIVE_BUILDFLAG` 是自由字符串，**不会**自动追加，若它们影响产物需显式写 `CACHE_APPENDS += BUILDFLAG=$(BUILDFLAG)`（本地编译同理），与 9.9.17 里的 `ENV_BUILD_TYPE` 一样。`PREBUILD` 本身是「取回还是编译」的策略开关，不是构建输入，不要写进 `CACHE_APPENDS`。
+
+与坐标式包仓库（例如 Conan remote）相比，这里服务端不需要解析任何语义：客户端按输入算键，服务端只存文件、只发文件。产品之间仍然只差一份 `.config`，多一个产品只多一份 `def_config`，不会多出一族 profile 与 lockfile。
 
 ### 6.5.7 许可证 gen_package_infos.py
 
@@ -7131,7 +7232,7 @@ CACHE_DEPENDS    = none
 COMPILE_TOOL     = imake
 ```
 
-`versioncfg` 和 `compilecfg` 是依赖列表里的2个关键字。解析到这2个关键字之后，`gen_build_chain.py` 在包的配置项里加 `select <包名>_AUTOCFG`，并在 Kconfig 末尾生成一个 `AUTOCONFIG` 分组：`<包名>_AUTOCFG` 是一个 `menuconfig`，其下条目是两个关键字启用分组的并集：
+`versioncfg` 和 `compilecfg` 是依赖列表里的2个关键字。解析到这两个关键字之后，`gen_build_chain.py` 在包的配置项里加 `select <包名>_AUTOCFG`，并在 Kconfig 末尾生成一个 `AUTOCONFIG` 分组：`<包名>_AUTOCFG` 是一个 `menuconfig`，其下条目是两个关键字启用分组的并集：
 - `versioncfg` 组：`CONFIG_<包名>_VERSION`（版本字符串）、`CONFIG_<包名>_BRANCH`（git 分支字符串）、`CONFIG_<包名>_CHECKSUM`（校验字符串，可以是 revision(git、svn)、tag (git)、md5 (tar、zip)）
 - `compilecfg` 组：`CONFIG_<包名>_BUILDFLAG` 与 `CONFIG_<包名>_NATIVE_BUILDFLAG`（自定义配置或编译选项字符串，交叉编译与本地编译各一份），以及 `CONFIG_<包名>_PREBUILD`、`CONFIG_<包名>_NATIVE_PREBUILD`（两个 bool 项，供包 Makefile 在单个包内选择预编译产物还是源码编译，是独立于 `#VDEPS(prebuild)` choice 机制的另一种预编译/源码编译模式）
 
@@ -7417,6 +7518,7 @@ CPK 与 Snap / Flatpak / AppImage 的逐项对比见「编译处理 → 独立�
 | Linux 内核外部模块 | CBuild-ng（IMake 驱动模板） | 输出与源码分离、跨内核版本适配、符号导出一体化 |
 | 需要严格 hermetic 构建与沙箱 | Bazel | CBuild-ng 的隔离不是 namespace 级 |
 | 需要跨发行版交付单个可安装文件 | CBuild-ng（CPK / execld） | 自带 glibc 与 ld.so，用户态安装，无守护进程 |
+| 数十个相似 Linux 产品、选项多、本地源码无版本、隔离内网出货 | CBuild-ng 制品仓 | 每产品一份 `.config`（8.11） |
 
 ## 8.10 混合架构策略
 
@@ -7429,7 +7531,21 @@ CPK 与 Snap / Flatpak / AppImage 的逐项对比见「编译处理 → 独立�
 
 这正是 `inc.rule.mk` 存在的意义：它让「不同构建系统的包」在平台眼里是同一种东西。
 
-## 8.11 客观的短板
+## 8.11 制品仓 vs Conan
+
+**范围：构建主机与目标系统都是 Linux**，且就本文档关心的场景——数十个 95% 相似产品、选项多且经常变动、多芯片多 libc、数千个包、本地源码没有上游版本、物理隔离网络、最终要出货——CBuild-ng 制品仓**远强于 Conan**。不是因为 Conan 弱：`package_id` 复用矩阵、lockfile 冻结、`CMakeDeps`/`CMakeToolchain` 集成都很成熟；而是**目标函数错位**。下面四句话就是完整对比。
+
+**一、定位**。Conan 的定位是**软件包发行管理平台**：每包一份 recipe、多组配置坐标，各自解析出各自的图，再按 `package_id` 复用制品；CBuild-ng 的定位是**统一开发和发布平台**：全工程一张静态图，一份 `.config` 决定走哪条分支，输入校验、缓存键与出货件全部从这一份生成。前者是「逐包声明 × 多组坐标」，后者是「一次生成 × 一组取值」。
+
+**二、制品库本身**。Conan 把差异摊成一族坐标与一族优先级，服务端必须理解二进制模型，靠三层哈希锁住**坐标和产物**，「要哪份」由客户端对着服务端矩阵挑；CBuild-ng 把差异压进一个文件，支持编译缓存和预处理机制，服务端降级成哑目录，靠输入枚举锁住**输入**，并把合规、rootfs、独立交付、离线复现留在同一条链上。机制见 6.5.6.7。哑目录的代价仅是仓库级治理（权限、多租户）由文件权限与发布流程承担；缓存文件名本身带 hash，按 hash 定位并不是 CBuild-ng 缺的能力。
+
+**三、成本曲线**。Conan 适合「维度少且稳定、组合有限、以库分发为中心」的偏静态制品库，成本随「配置维度 × 产品数 × 包数」增长，且本地源码无版本时校验层失灵、不太适合开发模式；CBuild-ng 的模型是「一份 `.config` 决定唯一一套取值」，成本随包数增长、几乎不随产品数增长，变动大、选项多、多芯片多 OS 的增量只落在配置取值、缓存键与板级工具链上，不落在依赖图与入口上，因此不会比维度少的场景多多少成本。
+
+**四、使用面**。Conan 手动管理与使用复杂是模型外显，认知负担与 Yocto 同档不同源、入口形态更碎，CI 能工业化，但消不掉「复杂度摊在配方与一族命令里」——需要懂 Conan 的原理、命令和语法，需要懂 Python；CBuild-ng 是 `source xxx.env; make xxx_config; make <包名>-dev/-pkg/-cpk` 三条统一命令，并只需要掌握一句话的依赖声明语句和 rule 集成要求即可。
+
+**判定**：以库分发为中心的组织——吃 ConanCenter 上游生态、有不跟产品节奏按 `lib/1.2@channel` 独立拉库的团队、需要版本范围协商、维度少且组合可枚举——Conan 是对的形状，矩阵是资产。但在只考虑 Linux、选项变动大且最终出货的场景，矩阵变成「坐标 + 仲裁」的成本，产品级那一段还要外挂；把外挂层补齐，它又会长成 CBuild-ng 那一层，并和 `requires` / `package_id` 争「谁说了算」。**不是 Conan 能力弱，是它一旦按自己的模型用，就要争「谁说了算」；而这个场景要求只有一个说了算。** 选项越多、变动越大、产品越相似、越要出货，那份能打开、能 diff 的 `.config` 就越值钱。
+
+## 8.12 客观的短板
 
 1. **不支持 Windows** 作为构建主机与目标。
 2. **生态规模远小于 CMake**。第三方库几乎不会自带 IMake 描述文件，纳管它们需要走 `inc.rule.mk` 的原生构建系统路径（这条路径完备，但毕竟多一层）。
@@ -7437,11 +7553,11 @@ CPK 与 Snap / Flatpak / AppImage 的逐项对比见「编译处理 → 独立�
 4. **无沙箱隔离**。构建动作拥有执行用户的完整权限，恶意构建脚本不会被拦截。需要这类保证应选择 Bazel 或容器化构建。
 5. **社区规模小**。问题排查更多依赖文档与源码阅读，而不是搜索到既有答案。作为补偿，本文档力求把机制讲透，且全部实现都是可读脚本。
 
-## 8.12 从其他构建系统迁移
+## 8.13 从其他构建系统迁移
 
 迁移不是把脚本翻译一遍，而是先确定包的边界与依赖，再选择对应的接入方式。下面按来源系统分别给出路径。
 
-### 8.12.1 从 CMake 迁移到 IMake
+### 8.13.1 从 CMake 迁移到 IMake
 
 | CMake | IMake |
 | --- | --- |
@@ -7471,13 +7587,13 @@ CPK 与 Snap / Flatpak / AppImage 的逐项对比见「编译处理 → 独立�
 
 **不需要迁移的情形**：如果这个包是第三方项目、你不维护它的构建脚本，那就不要迁移——用 `COMPILE_TOOL = cmake` 纳管即可。迁移只在自己维护的代码上进行，且通常是为了获得 IMake 的交叉编译便利性、Kconfig 配置与更透明的构建过程。
 
-### 8.12.2 从 Autotools 迁移
+### 8.13.2 从 Autotools 迁移
 
 Autotools 工程迁移到 IMake 的收益通常不如从 CMake 迁移明显（因为 Autotools 工程本来就被 `inc.rule.mk` 很好地纳管了），而且会失去 Autotools 的特性探测能力。
 
 对应关系：`configure.ac` 里的 `AC_INIT` → `PACKAGE_NAME`；`AM_PROG_AR` / `AC_PROG_CC` → 模板自动处理；`AC_CHECK_HEADERS` / `AC_CHECK_LIBS` → 由平台准备的 sysroot 保证存在，无需探测；`Makefile.am` 里的 `lib_LTLIBRARIES` → `add-libso-build`；`bin_PROGRAMS` → `add-bin-build`；`include_HEADERS` → `INSTALL_HDRS`；`pkgconfig_DATA` → `INSTALL_DATAS_pkgconfig`（装到 `/usr/lib/pkgconfig` 用 `INSTALL_TODIR_xxx`）。
 
-### 8.12.3 从 Buildroot 迁移
+### 8.13.3 从 Buildroot 迁移
 
 Buildroot 的包定义在 `package/<名>/<名>.mk` 与 `Config.in` 里，前者是变量赋值（`FOO_VERSION`、`FOO_SOURCE`、`FOO_SITE`、`FOO_DEPENDENCIES`、`FOO_CONF_OPTS` 等），后者是 Kconfig 条目。
 
@@ -7498,7 +7614,7 @@ Buildroot 的包定义在 `package/<名>/<名>.mk` 与 `Config.in` 里，前者�
 
 最大的差别是 **Kconfig 不需要手写**：Buildroot 里每个包都要维护 `Config.in`（包括依赖关系、帮助文本），CBuild-ng 里这些可全部从 `#DEPS` 与元信息自动生成。对包数量多的工程，这一项就能省掉大量重复劳动，并且消除了「Config.in 的依赖与 .mk 的依赖不一致」这类问题。
 
-### 8.12.4 从 Yocto 迁移
+### 8.13.4 从 Yocto 迁移
 
 用 `convert_recipe.py` 生成骨架，然后按 6.1 的依赖规则与 6.5 的编译处理补齐：
 
@@ -7521,7 +7637,7 @@ $ python3 scripts/bin/convert_recipe.py path/to/foo_1.2.3.bb > foo/mk.deps
 
 **不迁移也是完全合理的选择**：CBuild-ng 的 Yocto 模式让你可以保留全部 recipe，只额外获得 `make menuconfig` 与 `make` 命令层。
 
-### 8.12.5 迁移的判断标准
+### 8.13.5 迁移的判断标准
 
 不要为了迁移而迁移。以下情况值得迁移：
 

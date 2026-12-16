@@ -14,6 +14,26 @@ MACHINE_SCRIPT  := $(ENV_TOOL_DIR)/process_machine.sh
 SYSROOT_SCRIPT  := $(ENV_TOOL_DIR)/process_sysroot.sh
 MESON_SCRIPT    := $(ENV_TOOL_DIR)/meson_cross.sh
 
+# check artifact repository mode
+ifeq ($(CACHE_BUILD),y)
+ARTIFACT_MODE  ?= y
+ifeq ($(ARTIFACT_MODE),y)
+ARTIFACT_PKG   := $(shell echo "$(PACKAGE_NAME)" \
+                | sed -e 's/-native$$//' -e 's/^prebuild-//')
+artifact_cfg   := $(shell echo "$(ARTIFACT_PKG)" \
+                | sed -e 's/\./__dot__/g' -e 's/[+]/__plus__/g' -e 's/-/_/g' \
+                | tr 'a-z' 'A-Z')
+ifneq ($(NATIVE_BUILD),y)
+ARTIFACT_CFG   := CONFIG_$(artifact_cfg)_PREBUILD
+else
+ARTIFACT_CFG   := CONFIG_$(artifact_cfg)_NATIVE_PREBUILD
+endif
+ifneq ($($(ARTIFACT_CFG)),y)
+ARTIFACT_PKG   :=
+endif
+endif
+endif
+
 ifneq ($(SRC_URL), )
 FETCH_METHOD    ?= tar
 ifneq ($(filter $(FETCH_METHOD),git svn), )
@@ -168,7 +188,7 @@ endif
 
 ifneq ($(SRC_SHARED),y)
 define do_fetch
-	if [ -e $(BUILD_DEVF) ]; then \
+if [ -e $(BUILD_DEVF) ]; then \
 		$(COLORECHO) "\033[33mWARNING: Develop Build $(PACKAGE_NAME).\033[0m" >&2; \
 	fi; \
 	if [ ! -e $(BUILD_DEVF) ] || [ ! -e $(SRC_DDIR)/$(SRC_DIR) ]; then \
@@ -178,7 +198,7 @@ define do_fetch
 endef
 else
 define do_fetch
-	if [ -e $(BUILD_DEVF) ]; then \
+if [ -e $(BUILD_DEVF) ]; then \
 		$(COLORECHO) "\033[33mWARNING: Develop Build $(PACKAGE_NAME).\033[0m" >&2; \
 	fi; \
 	if [ ! -e $(BUILD_DEVF) ] || [ ! -e $(ENV_DOWN_DIR)/$(SRC_DIR) ]; then \
@@ -189,7 +209,7 @@ endef
 endif
 
 define do_patch
-	$(PATCH_SCRIPT) patch $(PATCH_FOLDER) $(SRC_PATH)
+$(PATCH_SCRIPT) patch $(PATCH_FOLDER) $(SRC_PATH)
 endef
 
 .PHONY: all build prepend compile append install clean distclean
@@ -273,41 +293,56 @@ endif
 ifeq ($(CACHE_BUILD),y)
 
 define do_checksum
-	$(CACHE_SCRIPT) -m check -p $(PACKAGE_NAME) $(if $(VERSION),-v $(VERSION)) $(if $(filter y,$(NATIVE_BUILD)),-n) \
-		-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE) \
-		$(if $(CACHE_SRCFILE),-s $(CACHE_SRCFILE)) $(if $(CACHE_CHECKSUM),-c '$(CACHE_CHECKSUM)') \
-		$(if $(CACHE_DEPENDS),-d '$(CACHE_DEPENDS)') $(if $(CACHE_APPENDS),-a '$(CACHE_APPENDS)') \
-		$(if $(CACHE_URL),-u '$(CACHE_URL)') -r $(CACHE_STATUS)
+$(CACHE_SCRIPT) -m check -p $(PACKAGE_NAME) $(if $(VERSION),-v $(VERSION)) $(if $(filter y,$(NATIVE_BUILD)),-n) \
+	-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE) \
+	$(if $(CACHE_SRCFILE),-s $(CACHE_SRCFILE)) $(if $(CACHE_CHECKSUM),-c '$(CACHE_CHECKSUM)') \
+	$(if $(CACHE_DEPENDS),-d '$(CACHE_DEPENDS)') $(if $(CACHE_APPENDS),-a '$(CACHE_APPENDS)') \
+	$(if $(ARTIFACT_PKG),-A '$(ARTIFACT_PKG)') \
+	$(if $(CACHE_URL),-u '$(CACHE_URL)') -r $(CACHE_STATUS)
 endef
 
+ifneq ($(ARTIFACT_PKG), )
+define do_postcache
+$(CACHE_SCRIPT) -m post -p $(PACKAGE_NAME) $(if $(VERSION),-v $(VERSION)) $(if $(filter y,$(NATIVE_BUILD)),-n) \
+	-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE) \
+	$(if $(CACHE_SRCFILE),-s $(CACHE_SRCFILE)) $(if $(CACHE_CHECKSUM),-c '$(CACHE_CHECKSUM)') \
+	$(if $(CACHE_DEPENDS),-d '$(CACHE_DEPENDS)') $(if $(CACHE_APPENDS),-a '$(CACHE_APPENDS)') \
+	-A '$(ARTIFACT_PKG)'
+endef
+else
+define do_postcache
+$(COLORECHO) "\033[33mIgnore Posting $(PACKAGE_ID) Cache.\033[0m" && exit 0
+endef
+endif
+
 define do_pushcache
-	$(CACHE_SCRIPT) -m push -p $(PACKAGE_NAME) $(if $(VERSION),-v $(VERSION)) $(if $(filter y,$(NATIVE_BUILD)),-n) \
-		-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE) \
-		$(if $(CACHE_SRCFILE),-s $(CACHE_SRCFILE)) $(if $(CACHE_CHECKSUM),-c '$(CACHE_CHECKSUM)') \
-		$(if $(CACHE_DEPENDS),-d '$(CACHE_DEPENDS)') $(if $(CACHE_APPENDS),-a '$(CACHE_APPENDS)')
+$(CACHE_SCRIPT) -m push -p $(PACKAGE_NAME) $(if $(VERSION),-v $(VERSION)) $(if $(filter y,$(NATIVE_BUILD)),-n) \
+	-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE) \
+	$(if $(CACHE_SRCFILE),-s $(CACHE_SRCFILE)) $(if $(CACHE_CHECKSUM),-c '$(CACHE_CHECKSUM)') \
+	$(if $(CACHE_DEPENDS),-d '$(CACHE_DEPENDS)') $(if $(CACHE_APPENDS),-a '$(CACHE_APPENDS)')
 endef
 
 define do_pullcache
-	$(CACHE_SCRIPT) -m pull -p $(PACKAGE_NAME) $(if $(VERSION),-v $(VERSION)) $(if $(filter y,$(NATIVE_BUILD)),-n) \
-		-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE)
+$(CACHE_SCRIPT) -m pull -p $(PACKAGE_NAME) $(if $(VERSION),-v $(VERSION)) $(if $(filter y,$(NATIVE_BUILD)),-n) \
+	-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE)
 endef
 
 define do_setforce
-	$(CACHE_SCRIPT) -m setforce -p $(PACKAGE_NAME) $(if $(filter y,$(NATIVE_BUILD)),-n) \
-		-o $(CACHE_OUTPATH) -V $(CACHE_VERBOSE)
+$(CACHE_SCRIPT) -m setforce -p $(PACKAGE_NAME) $(if $(filter y,$(NATIVE_BUILD)),-n) \
+	-o $(CACHE_OUTPATH) -V $(CACHE_VERBOSE)
 endef
 
 define do_set1force
-	$(CACHE_SCRIPT) -m set1force -p $(PACKAGE_NAME) $(if $(filter y,$(NATIVE_BUILD)),-n) \
-		-o $(CACHE_OUTPATH) -V $(CACHE_VERBOSE)
+$(CACHE_SCRIPT) -m set1force -p $(PACKAGE_NAME) $(if $(filter y,$(NATIVE_BUILD)),-n) \
+	-o $(CACHE_OUTPATH) -V $(CACHE_VERBOSE)
 endef
 
 define do_unsetforce
-	$(CACHE_SCRIPT) -m unsetforce -p $(PACKAGE_NAME) $(if $(filter y,$(NATIVE_BUILD)),-n) \
-		-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE)
+$(CACHE_SCRIPT) -m unsetforce -p $(PACKAGE_NAME) $(if $(filter y,$(NATIVE_BUILD)),-n) \
+	-o $(CACHE_OUTPATH) -i $(CACHE_INSPATH) -g $(CACHE_GRADE) -V $(CACHE_VERBOSE)
 endef
 
-.PHONY: checksum psysroot cachebuild setforce set1force unsetforce
+.PHONY: checksum psysroot cachebuild postcache setforce set1force unsetforce
 
 checksum:
 	$(PREAT)$(call do_checksum)
@@ -328,6 +363,10 @@ ifneq ($(filter cookcache,$(CUSTOM_TARGETS)), )
 endif
 endif
 	$(PREAT)rm -f $(CACHE_STATUS)
+
+postcache:
+	$(PREAT)$(call do_postcache)
+	$(PREAT)$(COLORECHO) "\033[33mPost $(PACKAGE_ID) Cache Successfully.\033[0m"
 
 setforce:
 	$(PREAT)$(call do_setforce)

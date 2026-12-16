@@ -2115,11 +2115,12 @@ class Deps:
 
                 # cache
                 if 'cache' in item['targets']:
+                    phony.append(item['target'] + '_postcache')
                     phony.append(item['target'] + '_setforce')
                     phony.append(item['target'] + '_set1force')
                     phony.append(item['target'] + '_unsetforce')
-                    fp.write('%s_setforce %s_set1force %s_unsetforce:\n' % \
-                            (item['target'], item['target'], item['target']))
+                    fp.write('%s_postcache %s_setforce %s_set1force %s_unsetforce:\n' % \
+                            (item['target'], item['target'], item['target'], item['target']))
                     fp.write('\t%s%s $(patsubst %s_%%,%%,$@)\n\n' % (MAKEC, makes, item['target']))
 
                 if 'url' in item['targets']:
