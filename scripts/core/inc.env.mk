@@ -239,8 +239,19 @@ export CC CXX CPP AS LD AR RANLIB OBJCOPY STRIP
 
 else # NATIVE_BUILD
 
-undefine ARCH CROSS_COMPILE
-unexport ARCH CROSS_COMPILE
+undefine ARCH
+undefine CROSS_COMPILE
+undefine KERNEL_ARCH
+undefine KERNEL_VER
+undefine KERNEL_SRC
+undefine KERNEL_OUT
+
+unexport ARCH
+unexport CROSS_COMPILE
+unexport KERNEL_ARCH
+unexport KERNEL_VER
+unexport KERNEL_SRC
+unexport KERNEL_OUT
 
 ifeq ($(CC_TOOL),clang)
 CC             := clang

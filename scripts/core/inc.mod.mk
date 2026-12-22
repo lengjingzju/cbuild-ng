@@ -70,7 +70,11 @@ endif
 
 else # KERNELRELEASE
 
+ifneq ($(NATIVE_BUILD),y)
 KERNEL_SRC     ?= /lib/modules/$(shell uname -r)/build
+else
+KERNEL_SRC     := /lib/modules/$(shell uname -r)/build
+endif
 MOD_PATH       ?= $(shell realpath $(shell pwd))
 
 ifeq ($(MOD_MAKES), )
