@@ -27,7 +27,7 @@ MPC_VER        ?= 1.4.1
 ISL_VER        ?= 0.28
 BINUTILS_VER   ?= 2.47
 GCC_VER        ?= $(shell $(MACHINE_SCRIPT) gcc_version)
-GDB_VER        ?= 17.2
+GDB_VER        ?= 18.1
 ifneq ($(HOST_TOOLCHAIN),y)
 LINUX_VER      ?= $(shell $(MACHINE_SCRIPT) linux_version)
 GLIBC_VER      ?= 2.44

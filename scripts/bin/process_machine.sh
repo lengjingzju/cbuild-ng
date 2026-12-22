@@ -26,8 +26,8 @@ gcc_arch_option=
 linux_arch=
 linux_src=
 linux_out=
-linux_version=6.18.62
-linux_srchash=919065435169bbf9cac7730c272ee88b
+linux_version=7.4
+linux_srchash=d23ce26807d9c6c6c75432b066428bea
 
 gcc_version=16.2.0
 gcc_srchash=19b777fb19ea4982731392481306f0d3
